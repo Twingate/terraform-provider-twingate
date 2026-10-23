@@ -1,0 +1,29 @@
+twingate:
+  network: ${twingate_network}
+  host: ${twingate_host}
+
+port: ${port}
+metricsPort: 9090
+
+tls:
+  # Issue a short-lived certificate on demand for each hostname clients connect with,
+  # signed by Vault's PKI secrets engine
+  automation:
+    certificate:
+      ttl: 24h
+    issuer:
+      vault:
+        address: ${vault_address}
+        caBundleFile: /etc/ssl/vault-ca.crt
+        mount: ${vault_pki_mount}
+        role: ${vault_pki_role}
+        auth:
+          gcp:
+            type: gce
+            mount: ${vault_gcp_mount}
+            role: ${vault_gcp_role}
+
+webApp:
+  requestHeaders:
+    # Injects into every request
+    Authorization: "Bearer {{jwt}}"
