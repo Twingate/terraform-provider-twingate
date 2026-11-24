@@ -258,6 +258,10 @@ func TerraformWebAppResource(name string) string {
 	return ResourceName(resource.TwingateWebAppResource, name)
 }
 
+func TerraformPostgreSQLResource(name string) string {
+	return ResourceName(resource.TwingatePostgreSQLResource, name)
+}
+
 func TerraformDatasourceUsers(name string) string {
 	return DatasourceName(datasource.TwingateUsers, name)
 }
@@ -313,6 +317,8 @@ func deleteResource(resourceType, resourceID string) error {
 		err = providerClient.DeleteKubernetesResource(context.Background(), resourceID)
 	case resource.TwingateWebAppResource:
 		err = providerClient.DeleteWebAppResource(context.Background(), resourceID)
+	case resource.TwingatePostgreSQLResource:
+		err = providerClient.DeletePostgreSQLResource(context.Background(), resourceID)
 	default:
 		err = fmt.Errorf("%s %w", resourceType, ErrUnknownResourceType)
 	}
@@ -1138,6 +1144,23 @@ func CheckTwingateWebAppResourceDestroy(s *terraform.State) error {
 	return nil
 }
 
+func CheckTwingatePostgreSQLResourceDestroy(s *terraform.State) error {
+	for _, rs := range s.RootModule().Resources {
+		if rs.Type != resource.TwingatePostgreSQLResource {
+			continue
+		}
+
+		id := rs.Primary.ID
+
+		res, _ := providerClient.ReadPostgreSQLResource(context.Background(), id)
+		if res != nil {
+			return fmt.Errorf("%w with ID %s", ErrResourceStillPresent, id)
+		}
+	}
+
+	return nil
+}
+
 func CheckTwingateGatewayDestroy(s *terraform.State) error {
 	for _, rs := range s.RootModule().Resources {
 		if rs.Type != resource.TwingateGateway {
@@ -1329,6 +1352,13 @@ func readGatewayResourceTags(resourceType, resourceID string) (map[string]string
 		return res.Tags, nil
 	case resource.TwingateWebAppResource:
 		res, err := providerClient.ReadWebAppResource(ctx, resourceID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read %s %s: %w", resourceType, resourceID, err)
+		}
+
+		return res.Tags, nil
+	case resource.TwingatePostgreSQLResource:
+		res, err := providerClient.ReadPostgreSQLResource(ctx, resourceID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read %s %s: %w", resourceType, resourceID, err)
 		}
