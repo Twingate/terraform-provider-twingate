@@ -6,9 +6,6 @@ const (
 	DefaultPostgreSQLDatabase = "postgres"
 	DefaultPostgreSQLPort     = 5432
 
-	// MaxPostgreSQLAuths is the number of auths entries the API accepts today.
-	MaxPostgreSQLAuths = 1
-
 	// GCPServiceAccountSuffix is the domain every GCP service account email ends in.
 	GCPServiceAccountSuffix = ".gserviceaccount.com"
 )
@@ -35,6 +32,9 @@ type PostgreSQLAWSIAMAuth struct {
 
 type PostgreSQLGCPIAMAuth struct {
 	ImpersonateServiceAccount string
+	// ProjectID is nil when the Gateway should use the project it runs in.
+	ProjectID  *string
+	InstanceID string
 }
 
 // PostgreSQLAuth holds exactly one of the three authentication methods.
@@ -66,27 +66,10 @@ func (a PostgreSQLAuth) DatabaseUser() string {
 }
 
 type PostgreSQLResource struct {
-	ID               string
-	Name             string
-	Address          string
-	GatewayID        string
-	RemoteNetworkID  string
-	IsVisible        *bool
-	Alias            *string
-	SecurityPolicyID *string
-	Tags             map[string]string
-	Database         string
-	Downstream       PostgreSQLDownstream
-	Upstream         PostgreSQLUpstream
-	Auths            []PostgreSQLAuth
-	AccessPolicy     *AccessPolicy
-	GroupsAccess     []AccessGroup
-}
+	PAMResource
 
-func (r PostgreSQLResource) GetID() string {
-	return r.ID
-}
-
-func (r PostgreSQLResource) GetName() string {
-	return r.Name
+	Database   string
+	Downstream PostgreSQLDownstream
+	Upstream   PostgreSQLUpstream
+	Auths      []PostgreSQLAuth
 }

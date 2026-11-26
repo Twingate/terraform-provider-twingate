@@ -75,6 +75,12 @@ resource "twingate_postgresql_resource" "gcp" {
   }
 
   auths = [
-    { gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com" } },
+    {
+      gcp_iam = {
+        impersonate_service_account = "viewer@proj.iam.gserviceaccount.com"
+        project_id                  = "acme-prod" # optional
+        instance_id                 = "acme-db-prod"
+      }
+    },
   ]
 }

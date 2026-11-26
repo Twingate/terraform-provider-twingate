@@ -1,9 +1,6 @@
 package query
 
-import (
-	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
-	"github.com/hasura/go-graphql-client"
-)
+import "github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
 
 //nolint:lll
 type CreatePostgreSQLResource struct {
@@ -51,6 +48,8 @@ type PostgreSQLAuth struct {
 	} `graphql:"... on PostgreSQLAWSIAMAuth"`
 	GCPIAMAuth struct {
 		ImpersonateServiceAccount string
+		ProjectID                 *string `graphql:"projectId"`
+		InstanceID                string  `graphql:"instanceId"`
 	} `graphql:"... on PostgreSQLGCPIAMAuth"`
 }
 
@@ -76,6 +75,8 @@ func (a PostgreSQLAuth) ToModel() *model.PostgreSQLAuth {
 	case postgreSQLGCPIAMAuthType:
 		return &model.PostgreSQLAuth{GCPIAM: &model.PostgreSQLGCPIAMAuth{
 			ImpersonateServiceAccount: a.GCPIAMAuth.ImpersonateServiceAccount,
+			ProjectID:                 optionalStringPointer(a.GCPIAMAuth.ProjectID),
+			InstanceID:                a.GCPIAMAuth.InstanceID,
 		}}
 	}
 
@@ -107,43 +108,20 @@ func postgreSQLAuthsToModel(auths []PostgreSQLAuth) []model.PostgreSQLAuth {
 }
 
 type gqlPostgreSQLResource struct {
-	IDName
-	Address struct {
-		Value string
-	}
-	RemoteNetwork struct {
-		ID graphql.ID
-	}
-	Gateway struct {
-		ID graphql.ID
-	}
-	IsVisible      bool
-	Alias          string
-	SecurityPolicy *gqlSecurityPolicy
-	Tags           []Tag
-	ApprovalMode   string
-	AccessPolicy   *AccessPolicy
-	Database       string
-	Downstream     PostgreSQLDownstream
-	Upstream       PostgreSQLUpstream
-	Auths          []PostgreSQLAuth
+	gqlPAMResource
+
+	Database   string
+	Downstream PostgreSQLDownstream
+	Upstream   PostgreSQLUpstream
+	Auths      []PostgreSQLAuth
 }
 
 func (g gqlPostgreSQLResource) ToModel() *model.PostgreSQLResource {
 	return &model.PostgreSQLResource{
-		ID:               string(g.ID),
-		Name:             g.Name,
-		Address:          g.Address.Value,
-		GatewayID:        string(g.Gateway.ID),
-		RemoteNetworkID:  string(g.RemoteNetwork.ID),
-		IsVisible:        &g.IsVisible,
-		Alias:            optionalString(g.Alias),
-		SecurityPolicyID: securityPolicyID(g.SecurityPolicy),
-		Tags:             tagsToModel(g.Tags),
-		Database:         g.Database,
-		Downstream:       model.PostgreSQLDownstream{Port: g.Downstream.Port},
-		Upstream:         model.PostgreSQLUpstream{Port: g.Upstream.Port, TLSMode: g.Upstream.TLSMode},
-		Auths:            postgreSQLAuthsToModel(g.Auths),
-		AccessPolicy:     accessPolicyToModel(g.AccessPolicy, &g.ApprovalMode),
+		PAMResource: g.gqlPAMResource.ToModel(),
+		Database:    g.Database,
+		Downstream:  model.PostgreSQLDownstream{Port: g.Downstream.Port},
+		Upstream:    model.PostgreSQLUpstream{Port: g.Upstream.Port, TLSMode: g.Upstream.TLSMode},
+		Auths:       postgreSQLAuthsToModel(g.Auths),
 	}
 }

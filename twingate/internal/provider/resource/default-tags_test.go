@@ -107,7 +107,7 @@ func gatewayResourceCases() []gatewayResourceCase {
 func postgresqlPasswordAuthsValue(user, credential string) tftypes.Value {
 	passwordType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{attr.User: tftypes.String, attr.Credential: tftypes.String}}
 	awsType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{attr.User: tftypes.String, attr.Region: tftypes.String, attr.AssumeRoleARN: tftypes.String}}
-	gcpType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{attr.ImpersonateServiceAccount: tftypes.String}}
+	gcpType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{attr.ImpersonateServiceAccount: tftypes.String, attr.ProjectID: tftypes.String, attr.InstanceID: tftypes.String}}
 	authType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{attr.Password: passwordType, attr.AWSIAM: awsType, attr.GCPIAM: gcpType}}
 
 	return tftypes.NewValue(tftypes.Set{ElementType: authType}, []tftypes.Value{

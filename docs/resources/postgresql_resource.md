@@ -90,7 +90,13 @@ resource "twingate_postgresql_resource" "gcp" {
   }
 
   auths = [
-    { gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com" } },
+    {
+      gcp_iam = {
+        impersonate_service_account = "viewer@proj.iam.gserviceaccount.com"
+        project_id                  = "acme-prod" # optional
+        instance_id                 = "acme-db-prod"
+      }
+    },
   ]
 }
 ```
@@ -101,7 +107,7 @@ resource "twingate_postgresql_resource" "gcp" {
 ### Required
 
 - `address` (String) The address of the PostgreSQL database (IP or FQDN).
-- `auths` (Attributes Set) The database users this Resource connects as, and how the Gateway authenticates each. Each entry sets exactly one of `password`, `aws_iam` or `gcp_iam`. The API currently accepts at most 1 entry. (see [below for nested schema](#nestedatt--auths))
+- `auths` (Attributes Set) The database users this Resource connects as, and how the Gateway authenticates each. Each entry sets exactly one of `password`, `aws_iam` or `gcp_iam`. At least one entry is required and no two entries may use the same database user. (see [below for nested schema](#nestedatt--auths))
 - `gateway_id` (String) The ID of the Gateway used to access this PostgreSQL Resource.
 - `name` (String) The name of the PostgreSQL Resource.
 - `remote_network_id` (String) The ID of the Remote Network the PostgreSQL Resource belongs to.
@@ -110,9 +116,11 @@ resource "twingate_postgresql_resource" "gcp" {
 
 - `access_group` (Block Set) Restrict access to certain group (see [below for nested schema](#nestedblock--access_group))
 - `access_policy` (Block Set) Restrict access according to JIT access policy (see [below for nested schema](#nestedblock--access_policy))
+- `access_service` (Block Set) Restrict access to certain service account (see [below for nested schema](#nestedblock--access_service))
 - `alias` (String) Set a DNS alias address for the Resource. Must be a DNS-valid name string.
 - `database` (String) The default database in the connection string. Defaults to `postgres`.
 - `downstream` (Attributes) The downstream configuration. The connection between the PostgreSQL client and the Gateway. (see [below for nested schema](#nestedatt--downstream))
+- `is_authoritative` (Boolean) Determines whether assignments in the access block will override any existing assignments. Default is `true`. If set to `false`, assignments made outside of Terraform will be ignored.
 - `is_visible` (Boolean) Controls whether this Resource will be visible in the main Resource list in the Twingate Client. Default is `true`.
 - `security_policy_id` (String) The ID of a `twingate_security_policy` to set as this Resource's Security Policy. Default is 'Null' which points to `Default Policy` on Admin console.
 - `tags` (Map of String) A map of key-value pair tags to set on this resource.
@@ -151,6 +159,11 @@ Optional:
 Required:
 
 - `impersonate_service_account` (String) The email of the GCP service account to impersonate before connecting. It must end in `.gserviceaccount.com`.
+- `instance_id` (String) The ID of the GCP database instance.
+
+Optional:
+
+- `project_id` (String) The ID of the Google Cloud project that contains the GCP database instance. When empty or omitted, the Gateway uses the project it runs in.
 
 
 <a id="nestedatt--auths--password"></a>
@@ -191,6 +204,14 @@ Optional:
 - `approval_mode` (String) This will set the approval model for the policy. The valid values are `AUTOMATIC` and `MANUAL`.
 - `duration` (String) This will set the access duration for the policy. Duration must be between 1 hour and 365 days. Examples of valid values include `1h` and `2d`.
 - `mode` (String) This will set the access_policy mode for the policy. The valid values are `MANUAL`, `AUTO_LOCK` and `ACCESS_REQUEST`.
+
+
+<a id="nestedblock--access_service"></a>
+### Nested Schema for `access_service`
+
+Optional:
+
+- `service_account_id` (String) The ID of the service account that should have access to this Resource.
 
 
 <a id="nestedatt--downstream"></a>

@@ -16,7 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testGCPServiceAccount = "viewer@proj.iam.gserviceaccount.com"
+const (
+	testGCPServiceAccount = "viewer@proj.iam.gserviceaccount.com"
+	testGCPInstanceID     = "acme-db-prod"
+)
 
 func passwordAuth(user string) model.PostgreSQLAuth {
 	return model.PostgreSQLAuth{Password: &model.PostgreSQLPasswordAuth{User: user, Credential: "cred-" + user}}
@@ -26,8 +29,16 @@ func awsIAMAuth(user string, roleARN *string) model.PostgreSQLAuth {
 	return model.PostgreSQLAuth{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: user, Region: "us-east-1", AssumeRoleARN: roleARN}}
 }
 
+// gcpIAMAuth leaves the project unset: the Gateway then uses its own project.
 func gcpIAMAuth(serviceAccount string) model.PostgreSQLAuth {
-	return model.PostgreSQLAuth{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: serviceAccount}}
+	return model.PostgreSQLAuth{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: serviceAccount, InstanceID: testGCPInstanceID}}
+}
+
+func gcpIAMAuthInProject(serviceAccount, projectID string) model.PostgreSQLAuth {
+	auth := gcpIAMAuth(serviceAccount)
+	auth.GCPIAM.ProjectID = &projectID
+
+	return auth
 }
 
 func authsSet(t *testing.T, auths ...model.PostgreSQLAuth) types.Set {
@@ -101,22 +112,29 @@ func testPostgreSQLModel(t *testing.T, auths types.Set, upstream types.Object) p
 	require.False(t, diags.HasError(), diags)
 
 	return postgresqlResourceModel{
-		ID:               types.StringUnknown(),
-		Name:             types.StringValue(testResourceName),
-		Address:          types.StringValue(testResourceAddress),
-		GatewayID:        types.StringValue(testGatewayID),
-		RemoteNetworkID:  types.StringValue(testRemoteNetworkID),
-		IsVisible:        types.BoolValue(true),
-		Alias:            types.StringNull(),
-		SecurityPolicyID: types.StringNull(),
-		Tags:             types.MapNull(types.StringType),
-		TagsAll:          types.MapNull(types.StringType),
-		Database:         types.StringValue("orders"),
-		Downstream:       downstream,
-		Upstream:         upstream,
-		Auths:            auths,
-		AccessPolicy:     makeObjectsSetNull(t.Context(), accessPolicyAttributeTypes()),
-		GroupAccess:      makeObjectsSetNull(t.Context(), accessGroupAttributeTypes()),
+		pamResourceModel: pamResourceModel{
+			baseResourceModel: baseResourceModel{
+				accessModel: accessModel{
+					AccessPolicy:  makeObjectsSetNull(t.Context(), accessPolicyAttributeTypes()),
+					GroupAccess:   makeObjectsSetNull(t.Context(), accessGroupAttributeTypes()),
+					ServiceAccess: makeObjectsSetNull(t.Context(), accessServiceAccountAttributeTypes()),
+				},
+				ID:               types.StringUnknown(),
+				Name:             types.StringValue(testResourceName),
+				Address:          types.StringValue(testResourceAddress),
+				RemoteNetworkID:  types.StringValue(testRemoteNetworkID),
+				IsVisible:        types.BoolValue(true),
+				Alias:            types.StringNull(),
+				SecurityPolicyID: types.StringNull(),
+				Tags:             types.MapNull(types.StringType),
+				TagsAll:          types.MapNull(types.StringType),
+			},
+			GatewayID: types.StringValue(testGatewayID),
+		},
+		Database:   types.StringValue("orders"),
+		Downstream: downstream,
+		Upstream:   upstream,
+		Auths:      auths,
 	}
 }
 
@@ -215,6 +233,115 @@ func TestPostgreSQLResourceValidateConfig(t *testing.T) {
 			expected: []string{"Duplicate database user"},
 		},
 		{
+			name: "several password auths with distinct users and TLS NONE - valid",
+			auths: func(t *testing.T) types.Set {
+				return authsSet(t, passwordAuth("viewer"), passwordAuth("editor"), passwordAuth("admin"))
+			},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeNone))
+			},
+		},
+		{
+			name: "several AWS IAM auths with distinct users - valid",
+			auths: func(t *testing.T) types.Set {
+				return authsSet(t, awsIAMAuth("rds", &roleARN), awsIAMAuth("rds2", nil))
+			},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull))
+			},
+		},
+		{
+			name: "several GCP IAM auths with distinct service accounts - valid",
+			auths: func(t *testing.T) types.Set {
+				return authsSet(t, gcpIAMAuth(testGCPServiceAccount), gcpIAMAuth("editor@proj.iam.gserviceaccount.com"))
+			},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyCA))
+			},
+		},
+		{
+			name: "two password auths share a user with different credentials - duplicate",
+			auths: func(t *testing.T) types.Set {
+				return authsSet(t, passwordAuth("viewer"),
+					model.PostgreSQLAuth{Password: &model.PostgreSQLPasswordAuth{User: "viewer", Credential: "other"}})
+			},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeNone))
+			},
+			expected: []string{"Duplicate database user"},
+		},
+		{
+			name: "two AWS IAM auths share a user in different regions - duplicate",
+			auths: func(t *testing.T) types.Set {
+				return authsSet(t, awsIAMAuth("rds", nil),
+					model.PostgreSQLAuth{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: "rds", Region: "eu-west-1"}})
+			},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull))
+			},
+			expected: []string{"Duplicate database user"},
+		},
+		{
+			name: "AWS IAM user equals GCP IAM database user - duplicate",
+			auths: func(t *testing.T) types.Set {
+				return authsSet(t, awsIAMAuth("viewer@proj.iam", nil), gcpIAMAuth(testGCPServiceAccount))
+			},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull))
+			},
+			expected: []string{"Duplicate database user"},
+		},
+		{
+			name: "three auths share a user - every repeat reported",
+			auths: func(t *testing.T) types.Set {
+				return authsSet(t, passwordAuth("viewer"), awsIAMAuth("viewer", nil), awsIAMAuth("viewer", &roleARN), passwordAuth("editor"))
+			},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull))
+			},
+			expected: []string{"Duplicate database user", "Duplicate database user"},
+		},
+		{
+			name: "password and AWS IAM auths with TLS NONE - invalid TLS mode",
+			auths: func(t *testing.T) types.Set {
+				return authsSet(t, passwordAuth("viewer"), passwordAuth("editor"), awsIAMAuth("rds", nil))
+			},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeNone))
+			},
+			expected: []string{"Invalid upstream TLS mode"},
+		},
+		{
+			name: "duplicate user and IAM auth over unverified TLS - both reported",
+			auths: func(t *testing.T) types.Set {
+				return authsSet(t, passwordAuth("viewer"), gcpIAMAuth(testGCPServiceAccount), awsIAMAuth("viewer", nil))
+			},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeInsecure))
+			},
+			expected: []string{"Duplicate database user", "Invalid upstream TLS mode"},
+		},
+		{
+			name: "invalid entry next to valid ones - the others are still checked",
+			auths: func(t *testing.T) types.Set {
+				aws := types.ObjectValueMust(postgresqlAWSIAMAuthAttributeTypes, map[string]tfattr.Value{
+					attr.User:          types.StringValue("rds"),
+					attr.Region:        types.StringValue("us-east-1"),
+					attr.AssumeRoleARN: types.StringNull(),
+				})
+
+				return authsSetOf(t,
+					authElement(t, nullPassword(), nullAWSIAM(), nullGCPIAM()),
+					authElement(t, passwordObject(types.StringValue("viewer")), nullAWSIAM(), nullGCPIAM()),
+					authElement(t, nullPassword(), aws, nullGCPIAM()),
+				)
+			},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeNone))
+			},
+			expected: []string{"Invalid auths entry", "Invalid upstream TLS mode"},
+		},
+		{
 			name: "entry with no method - invalid entry",
 			auths: func(t *testing.T) types.Set {
 				return authsSetOf(t, authElement(t, nullPassword(), nullAWSIAM(), nullGCPIAM()))
@@ -229,6 +356,8 @@ func TestPostgreSQLResourceValidateConfig(t *testing.T) {
 			auths: func(t *testing.T) types.Set {
 				gcp := types.ObjectValueMust(postgresqlGCPIAMAuthAttributeTypes, map[string]tfattr.Value{
 					attr.ImpersonateServiceAccount: types.StringValue(testGCPServiceAccount),
+					attr.ProjectID:                 types.StringNull(),
+					attr.InstanceID:                types.StringValue(testGCPInstanceID),
 				})
 
 				return authsSetOf(t, authElement(t, passwordObject(types.StringValue("viewer")), nullAWSIAM(), gcp))
@@ -282,6 +411,7 @@ func TestPostgreSQLAuthsRoundTrip(t *testing.T) {
 		awsIAMAuth("rds", &roleARN),
 		awsIAMAuth("rds2", nil),
 		gcpIAMAuth(testGCPServiceAccount),
+		gcpIAMAuthInProject("editor@proj.iam.gserviceaccount.com", "acme-prod"),
 	}
 
 	var diagnostics diag.Diagnostics
@@ -306,25 +436,30 @@ func TestPostgreSQLStreamsFallBackToDefaults(t *testing.T) {
 }
 
 func postgreSQLEntityResponse(mutation, tlsMode string) string {
+	return postgreSQLEntityResponseWithProject(mutation, tlsMode, "null")
+}
+
+// postgreSQLEntityResponseWithProject takes the GCP IAM auth's projectId as raw JSON.
+func postgreSQLEntityResponseWithProject(mutation, tlsMode, projectJSON string) string {
 	return fmt.Sprintf(`{"data":{%q:{"ok":true,"error":null,"entity":{"id":%q,"name":%q,"address":{"value":%q},`+
 		`"remoteNetwork":{"id":%q},"gateway":{"id":%q},"isVisible":true,"alias":"","securityPolicy":null,`+
 		`"tags":[],"approvalMode":"","accessPolicy":null,"database":"orders","downstream":{"port":5432},`+
 		`"upstream":{"port":5432,"tlsMode":%q},"auths":[`+
 		`{"__typename":"PostgreSQLPasswordAuth","user":"viewer","credential":"cred-viewer"},`+
-		`{"__typename":"PostgreSQLGCPIAMAuth","impersonateServiceAccount":%q}]}}}}`,
-		mutation, testResourceID, testResourceName, testResourceAddress, testRemoteNetworkID, testGatewayID, tlsMode, testGCPServiceAccount)
+		`{"__typename":"PostgreSQLGCPIAMAuth","impersonateServiceAccount":%q,"projectId":%s,"instanceId":%q}]}}}}`,
+		mutation, testResourceID, testResourceName, testResourceAddress, testRemoteNetworkID, testGatewayID, tlsMode, testGCPServiceAccount, projectJSON, testGCPInstanceID)
 }
 
 func expectedAuthsVariable() []any {
 	return []any{
 		map[string]any{"password": map[string]any{"user": "viewer", "credential": "cred-viewer"}},
-		map[string]any{"gcpIam": map[string]any{"impersonateServiceAccount": testGCPServiceAccount}},
+		map[string]any{"gcpIam": map[string]any{"impersonateServiceAccount": testGCPServiceAccount, "projectId": nil, "instanceId": testGCPInstanceID}},
 	}
 }
 
 func TestPostgreSQLResourceCreate(t *testing.T) {
 	apiClient, requestBody := newMockedClient(t, postgreSQLEntityResponse("postgresqlResourceCreate", model.TLSClientModeVerifyFull))
-	res := &postgresqlResource{client: apiClient}
+	res := &postgresqlResource{baseResource: baseResource{client: apiClient}}
 
 	auths := authsSet(t, passwordAuth("viewer"), gcpIAMAuth(testGCPServiceAccount))
 	plan := testPostgreSQLModel(t, auths, upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull)))
@@ -346,9 +481,102 @@ func TestPostgreSQLResourceCreate(t *testing.T) {
 	assert.True(t, auths.Equal(state.Auths), "auths in state: %s", state.Auths)
 }
 
+// An empty project_id means the same as an omitted one: the API receives null,
+// and the state keeps the configured "" rather than the null the API returns.
+func TestPostgreSQLResourceCreateEmptyProjectID(t *testing.T) {
+	apiClient, requestBody := newMockedClient(t, postgreSQLEntityResponse("postgresqlResourceCreate", model.TLSClientModeVerifyFull))
+	res := &postgresqlResource{baseResource: baseResource{client: apiClient}}
+
+	auths := authsSet(t, passwordAuth("viewer"), gcpIAMAuthInProject(testGCPServiceAccount, ""))
+	plan := testPostgreSQLModel(t, auths, upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull)))
+
+	resp := &resource.CreateResponse{State: nullStateOf(t, res)}
+	res.Create(t.Context(), resource.CreateRequest{Plan: planOf(t, res, plan)}, resp)
+
+	require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
+	assert.ElementsMatch(t, expectedAuthsVariable(), requestVariable(t, *requestBody, "auths"))
+
+	var state postgresqlResourceModel
+
+	readStateInto(t, resp.State, &state)
+	assert.True(t, auths.Equal(state.Auths), "auths in state: %s", state.Auths)
+	assert.False(t, authsSet(t, passwordAuth("viewer"), gcpIAMAuth(testGCPServiceAccount)).Equal(state.Auths), "empty project_id became null")
+}
+
+// project_id is computed: when the config omits it, the plan holds an unknown
+// value and the state takes whatever the API reports, null or a resolved project.
+func TestPostgreSQLResourceCreateComputedProjectID(t *testing.T) {
+	unknownProject := types.ObjectValueMust(postgresqlGCPIAMAuthAttributeTypes, map[string]tfattr.Value{
+		attr.ImpersonateServiceAccount: types.StringValue(testGCPServiceAccount),
+		attr.ProjectID:                 types.StringUnknown(),
+		attr.InstanceID:                types.StringValue(testGCPInstanceID),
+	})
+
+	cases := []struct {
+		name     string
+		project  string
+		expected model.PostgreSQLAuth
+	}{
+		{name: "API reports no project", project: "null", expected: gcpIAMAuth(testGCPServiceAccount)},
+		{name: "API reports the resolved project", project: `"gateway-project"`, expected: gcpIAMAuthInProject(testGCPServiceAccount, "gateway-project")},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			apiClient, requestBody := newMockedClient(t, postgreSQLEntityResponseWithProject("postgresqlResourceCreate", model.TLSClientModeVerifyFull, c.project))
+			res := &postgresqlResource{baseResource: baseResource{client: apiClient}}
+
+			password, diags := postgresqlAuthObject(passwordAuth("viewer"))
+			require.False(t, diags.HasError(), diags)
+
+			auths := authsSetOf(t, password, authElement(t, nullPassword(), nullAWSIAM(), unknownProject))
+			plan := testPostgreSQLModel(t, auths, upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull)))
+
+			resp := &resource.CreateResponse{State: nullStateOf(t, res)}
+			res.Create(t.Context(), resource.CreateRequest{Plan: planOf(t, res, plan)}, resp)
+
+			require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
+			assert.ElementsMatch(t, expectedAuthsVariable(), requestVariable(t, *requestBody, "auths"))
+
+			var state postgresqlResourceModel
+
+			readStateInto(t, resp.State, &state)
+
+			expected := authsSet(t, passwordAuth("viewer"), c.expected)
+			assert.True(t, expected.Equal(state.Auths), "auths in state: %s", state.Auths)
+		})
+	}
+}
+
+// An explicitly empty project_id stays "" in state whatever the API reports,
+// while entries that did not set it empty take the remote value.
+func TestKeepEmptyProjects(t *testing.T) {
+	remote := []model.PostgreSQLAuth{
+		passwordAuth("viewer"),
+		gcpIAMAuthInProject(testGCPServiceAccount, "gateway-project"),
+		gcpIAMAuthInProject("editor@proj.iam.gserviceaccount.com", "gateway-project"),
+	}
+
+	prior := authsSet(t,
+		passwordAuth("viewer"),
+		gcpIAMAuthInProject(testGCPServiceAccount, ""),
+		gcpIAMAuth("editor@proj.iam.gserviceaccount.com"),
+	)
+
+	expected := []model.PostgreSQLAuth{
+		passwordAuth("viewer"),
+		gcpIAMAuthInProject(testGCPServiceAccount, ""),
+		gcpIAMAuthInProject("editor@proj.iam.gserviceaccount.com", "gateway-project"),
+	}
+
+	assert.Equal(t, expected, keepEmptyProjects(t.Context(), prior, remote))
+	assert.Equal(t, remote, keepEmptyProjects(t.Context(), types.SetNull(prior.ElementType(t.Context())), remote))
+	assert.Equal(t, "gateway-project", *remote[1].GCPIAM.ProjectID, "the remote auths are not modified")
+}
+
 func TestPostgreSQLResourceUpdate(t *testing.T) {
 	apiClient, requestBody := newMockedClient(t, postgreSQLEntityResponse("postgresqlResourceUpdate", model.TLSClientModeVerifyCA))
-	res := &postgresqlResource{client: apiClient}
+	res := &postgresqlResource{baseResource: baseResource{client: apiClient}}
 
 	stateModel := testPostgreSQLModel(t, authsSet(t, passwordAuth("old")), upstreamObject(t, 5432, types.StringValue(model.TLSClientModeNone)))
 	stateModel.ID = types.StringValue(testResourceID)
@@ -377,7 +605,7 @@ func TestPostgreSQLResourceUpdate(t *testing.T) {
 
 func TestPostgreSQLResourceReadRemovesMissing(t *testing.T) {
 	apiClient, _ := newMockedClient(t, `{"data":{"resource":null}}`)
-	res := &postgresqlResource{client: apiClient}
+	res := &postgresqlResource{baseResource: baseResource{client: apiClient}}
 
 	stateModel := testPostgreSQLModel(t, authsSet(t, passwordAuth("viewer")), upstreamObject(t, 5432, types.StringValue(model.TLSClientModeNone)))
 	stateModel.ID = types.StringValue(testResourceID)
@@ -387,4 +615,184 @@ func TestPostgreSQLResourceReadRemovesMissing(t *testing.T) {
 
 	require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
 	assert.True(t, resp.State.Raw.IsNull())
+}
+
+func TestIsPostgreSQLResourceChanged(t *testing.T) {
+	verifyFull := func(t *testing.T) types.Object {
+		t.Helper()
+
+		return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull))
+	}
+
+	base := func(t *testing.T) postgresqlResourceModel {
+		t.Helper()
+
+		return testPostgreSQLModel(t, authsSet(t, passwordAuth("viewer"), awsIAMAuth("rds", nil)), verifyFull(t))
+	}
+
+	cases := []struct {
+		name     string
+		change   func(t *testing.T, plan *postgresqlResourceModel)
+		expected bool
+	}{
+		{
+			name:   "same values - unchanged",
+			change: func(_ *testing.T, _ *postgresqlResourceModel) {},
+		},
+		{
+			name: "same auths in another order - unchanged",
+			change: func(t *testing.T, plan *postgresqlResourceModel) {
+				plan.Auths = authsSet(t, awsIAMAuth("rds", nil), passwordAuth("viewer"))
+			},
+		},
+		{
+			name: "auth added - changed",
+			change: func(t *testing.T, plan *postgresqlResourceModel) {
+				plan.Auths = authsSet(t, passwordAuth("viewer"), awsIAMAuth("rds", nil), gcpIAMAuth(testGCPServiceAccount))
+			},
+			expected: true,
+		},
+		{
+			name: "auth removed - changed",
+			change: func(t *testing.T, plan *postgresqlResourceModel) {
+				plan.Auths = authsSet(t, passwordAuth("viewer"))
+			},
+			expected: true,
+		},
+		{
+			name: "auth replaced - changed",
+			change: func(t *testing.T, plan *postgresqlResourceModel) {
+				plan.Auths = authsSet(t, passwordAuth("viewer"), awsIAMAuth("rds2", nil))
+			},
+			expected: true,
+		},
+		{
+			name: "auth method switched for the same user - changed",
+			change: func(t *testing.T, plan *postgresqlResourceModel) {
+				plan.Auths = authsSet(t, passwordAuth("viewer"), passwordAuth("rds"))
+			},
+			expected: true,
+		},
+		{
+			name: "database - changed",
+			change: func(_ *testing.T, plan *postgresqlResourceModel) {
+				plan.Database = types.StringValue("analytics")
+			},
+			expected: true,
+		},
+		{
+			name: "upstream - changed",
+			change: func(t *testing.T, plan *postgresqlResourceModel) {
+				plan.Upstream = upstreamObject(t, 6432, types.StringValue(model.TLSClientModeVerifyFull))
+			},
+			expected: true,
+		},
+		{
+			name: "downstream - changed",
+			change: func(t *testing.T, plan *postgresqlResourceModel) {
+				downstream, diags := postgresqlDownstreamObject(t.Context(), model.PostgreSQLDownstream{Port: 15432})
+				require.False(t, diags.HasError(), diags)
+
+				plan.Downstream = downstream
+			},
+			expected: true,
+		},
+		{
+			name: "gateway - changed",
+			change: func(_ *testing.T, plan *postgresqlResourceModel) {
+				plan.GatewayID = types.StringValue("new-gateway")
+			},
+			expected: true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			state, plan := base(t), base(t)
+			c.change(t, &plan)
+
+			assert.Equal(t, c.expected, isPostgreSQLResourceChanged(&plan, &state))
+		})
+	}
+}
+
+func postgreSQLCase(t *testing.T) pamResourceCase {
+	t.Helper()
+
+	for _, c := range pamResourceCases() {
+		if c.name == TwingatePostgreSQLResource {
+			return c
+		}
+	}
+
+	require.FailNow(t, "no PostgreSQL case")
+
+	return pamResourceCase{}
+}
+
+// Read mirrors the auths the API returns, so entries added or removed outside
+// of Terraform show up as drift.
+func TestPostgreSQLResourceReadAuthsDrift(t *testing.T) {
+	remote := authsSet(t, passwordAuth("viewer"), gcpIAMAuth(testGCPServiceAccount))
+
+	cases := []struct {
+		name  string
+		state types.Set
+	}{
+		{name: "entry added remotely", state: authsSet(t, passwordAuth("viewer"))},
+		{name: "entry removed remotely", state: authsSet(t, passwordAuth("viewer"), gcpIAMAuth(testGCPServiceAccount), awsIAMAuth("rds", nil))},
+		{name: "entry replaced remotely", state: authsSet(t, passwordAuth("viewer"), awsIAMAuth("rds", nil))},
+		{name: "no drift", state: remote},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			apiClient, _ := newMockedClient(t, postgreSQLCase(t).readResponse(t, nil, nil))
+			res := &postgresqlResource{baseResource: baseResource{client: apiClient}}
+
+			stateModel := testPostgreSQLModel(t, c.state, upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull)))
+			stateModel.ID = types.StringValue(testResourceID)
+
+			resp := &resource.ReadResponse{State: stateOf(t, res, stateModel)}
+			res.Read(t.Context(), resource.ReadRequest{State: stateOf(t, res, stateModel)}, resp)
+
+			require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
+
+			var state postgresqlResourceModel
+
+			readStateInto(t, resp.State, &state)
+			assert.True(t, remote.Equal(state.Auths), "auths in state: %s", state.Auths)
+		})
+	}
+}
+
+// The update mutation replaces the whole list: it carries every planned entry,
+// kept and added alike, and none of the removed ones.
+func TestPostgreSQLResourceUpdateSendsEveryAuth(t *testing.T) {
+	apiClient, requestBody := newMockedClient(t, postgreSQLEntityResponse("postgresqlResourceUpdate", model.TLSClientModeVerifyFull))
+	res := &postgresqlResource{baseResource: baseResource{client: apiClient}}
+
+	upstream := upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull))
+
+	stateModel := testPostgreSQLModel(t, authsSet(t, passwordAuth("viewer"), awsIAMAuth("rds", nil), passwordAuth("editor")), upstream)
+	stateModel.ID = types.StringValue(testResourceID)
+
+	// one entry kept, two removed and one added
+	auths := authsSet(t, passwordAuth("viewer"), gcpIAMAuth(testGCPServiceAccount))
+	planModel := testPostgreSQLModel(t, auths, upstream)
+	planModel.ID = types.StringValue(testResourceID)
+
+	resp := &resource.UpdateResponse{State: stateOf(t, res, stateModel)}
+	res.Update(t.Context(), resource.UpdateRequest{
+		Plan:  planOf(t, res, planModel),
+		State: stateOf(t, res, stateModel),
+	}, resp)
+
+	require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
+	assert.ElementsMatch(t, expectedAuthsVariable(), requestVariable(t, *requestBody, "auths"))
+
+	var state postgresqlResourceModel
+
+	readStateInto(t, resp.State, &state)
+	assert.True(t, auths.Equal(state.Auths), "auths in state: %s", state.Auths)
 }

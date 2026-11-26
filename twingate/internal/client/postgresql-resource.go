@@ -33,7 +33,9 @@ type PostgreSQLAWSIAMAuthInput struct {
 }
 
 type PostgreSQLGCPIAMAuthInput struct {
-	ImpersonateServiceAccount string `json:"impersonateServiceAccount"`
+	ImpersonateServiceAccount string  `json:"impersonateServiceAccount"`
+	ProjectID                 *string `json:"projectId"`
+	InstanceID                string  `json:"instanceId"`
 }
 
 // PostgreSQLAuthInput is a oneOf input: exactly one field is set and the
@@ -65,6 +67,8 @@ func newPostgreSQLAuthInputs(auths []model.PostgreSQLAuth) []PostgreSQLAuthInput
 		case auth.GCPIAM != nil:
 			input.GCPIAM = &PostgreSQLGCPIAMAuthInput{
 				ImpersonateServiceAccount: auth.GCPIAM.ImpersonateServiceAccount,
+				ProjectID:                 auth.GCPIAM.ProjectID,
+				InstanceID:                auth.GCPIAM.InstanceID,
 			}
 		default:
 			continue
@@ -76,33 +80,22 @@ func newPostgreSQLAuthInputs(auths []model.PostgreSQLAuth) []PostgreSQLAuthInput
 	return inputs
 }
 
-func newPostgreSQLResourceVars(res *model.PostgreSQLResource) []gqlVarOption {
-	return []gqlVarOption{
-		gqlVar(res.Name, "name"),
-		gqlVar(res.Address, "address"),
-		gqlID(res.GatewayID, "gatewayId"),
-		gqlID(res.RemoteNetworkID, "remoteNetworkId"),
-		gqlNullable(res.IsVisible, "isVisible"),
-		gqlNullable(res.Alias, "alias"),
-		gqlNullableID(res.SecurityPolicyID, "securityPolicyId"),
-		gqlVar(newTagInputs(res.Tags), "tags"),
+// postgreSQLVars builds the variables of a PostgreSQL resource mutation.
+func postgreSQLVars(res *model.PostgreSQLResource, extra ...gqlVarOption) map[string]any {
+	return pamVars(res.PAMResource, append(extra,
 		gqlVar(res.Database, "database"),
 		gqlVar(PostgreSQLDownstreamInput{Port: res.Downstream.Port}, "downstream"),
 		gqlVar(PostgreSQLUpstreamInput{Port: res.Upstream.Port, TLSMode: res.Upstream.TLSMode}, "upstream"),
 		gqlVar(newPostgreSQLAuthInputs(res.Auths), "auths"),
-		gqlVar(NewAccessPolicyInput(res.AccessPolicy), "accessPolicy"),
-		gqlVar(NewAccessApprovalMode(res.AccessPolicy), "approvalMode"),
-	}
+	)...)
 }
 
 func (client *Client) CreatePostgreSQLResource(ctx context.Context, input *model.PostgreSQLResource) (*model.PostgreSQLResource, error) {
 	opr := resourcePostgreSQLResource.create()
 
-	variables := newVars(newPostgreSQLResourceVars(input)...)
-
 	response := query.CreatePostgreSQLResource{}
 
-	if err := client.mutate(ctx, &response, variables, opr, attr{name: input.Name}); err != nil {
+	if err := client.mutate(ctx, &response, postgreSQLVars(input), opr, attr{name: input.Name}); err != nil {
 		return nil, err
 	}
 
@@ -110,13 +103,9 @@ func (client *Client) CreatePostgreSQLResource(ctx context.Context, input *model
 	// entity is missing, so ToModel never returns nil here.
 	res := response.ToModel()
 
-	if len(input.GroupsAccess) > 0 {
-		if err := client.AddResourceAccess(ctx, res.ID, convertGroupsToAccessInput(input.GroupsAccess)); err != nil {
-			return nil, err
-		}
+	if err := client.addPAMResourceAccess(ctx, &res.PAMResource, input.PAMResource); err != nil {
+		return nil, err
 	}
-
-	res.GroupsAccess = input.GroupsAccess
 
 	return res, nil
 }
@@ -167,20 +156,14 @@ func (client *Client) UpdatePostgreSQLResource(ctx context.Context, input *model
 		return nil, opr.apiError(ErrGraphqlIDIsEmpty)
 	}
 
-	variables := newVars(append(
-		[]gqlVarOption{gqlID(input.ID)},
-		newPostgreSQLResourceVars(input)...,
-	)...)
-
 	response := query.UpdatePostgreSQLResource{}
 
-	if err := client.mutate(ctx, &response, variables, opr, attr{id: input.ID}); err != nil {
+	if err := client.mutate(ctx, &response, postgreSQLVars(input, gqlID(input.ID)), opr, attr{id: input.ID}); err != nil {
 		return nil, err
 	}
 
 	res := response.ToModel()
-
-	res.GroupsAccess = input.GroupsAccess
+	copyAccess(&res.BaseResource, input.BaseResource)
 
 	return res, nil
 }
@@ -208,8 +191,12 @@ func (client *Client) ReadPostgreSQLResources(ctx context.Context) ([]*model.Pos
 		},
 		func(edge *query.ShallowResourceEdge) *model.PostgreSQLResource {
 			return &model.PostgreSQLResource{
-				ID:   string(edge.Node.ID),
-				Name: edge.Node.Name,
+				PAMResource: model.PAMResource{
+					BaseResource: model.BaseResource{
+						ID:   string(edge.Node.ID),
+						Name: edge.Node.Name,
+					},
+				},
 			}
 		}), nil
 }

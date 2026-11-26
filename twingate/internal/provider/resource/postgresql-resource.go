@@ -9,11 +9,8 @@ import (
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/client"
-	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/customplanmodifier"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/customvalidator"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
-	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
-	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/utils"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -22,10 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -50,27 +44,16 @@ func NewPostgreSQLResourceResource() resource.Resource {
 }
 
 type postgresqlResource struct {
-	client      *client.Client
-	defaultTags map[string]string
+	baseResource
 }
 
 type postgresqlResourceModel struct {
-	ID               types.String `tfsdk:"id"`
-	Name             types.String `tfsdk:"name"`
-	Address          types.String `tfsdk:"address"`
-	GatewayID        types.String `tfsdk:"gateway_id"`
-	RemoteNetworkID  types.String `tfsdk:"remote_network_id"`
-	IsVisible        types.Bool   `tfsdk:"is_visible"`
-	Alias            types.String `tfsdk:"alias"`
-	SecurityPolicyID types.String `tfsdk:"security_policy_id"`
-	Tags             types.Map    `tfsdk:"tags"`
-	TagsAll          types.Map    `tfsdk:"tags_all"`
-	Database         types.String `tfsdk:"database"`
-	Downstream       types.Object `tfsdk:"downstream"`
-	Upstream         types.Object `tfsdk:"upstream"`
-	Auths            types.Set    `tfsdk:"auths"`
-	AccessPolicy     types.Set    `tfsdk:"access_policy"`
-	GroupAccess      types.Set    `tfsdk:"access_group"`
+	pamResourceModel
+
+	Database   types.String `tfsdk:"database"`
+	Downstream types.Object `tfsdk:"downstream"`
+	Upstream   types.Object `tfsdk:"upstream"`
+	Auths      types.Set    `tfsdk:"auths"`
 }
 
 type postgresqlDownstreamModel struct {
@@ -101,6 +84,8 @@ type postgresqlAWSIAMAuthModel struct {
 
 type postgresqlGCPIAMAuthModel struct {
 	ImpersonateServiceAccount types.String `tfsdk:"impersonate_service_account"`
+	ProjectID                 types.String `tfsdk:"project_id"`
+	InstanceID                types.String `tfsdk:"instance_id"`
 }
 
 var postgresqlDownstreamAttributeTypes = map[string]tfattr.Type{ //nolint:gochecknoglobals
@@ -125,6 +110,8 @@ var postgresqlAWSIAMAuthAttributeTypes = map[string]tfattr.Type{ //nolint:gochec
 
 var postgresqlGCPIAMAuthAttributeTypes = map[string]tfattr.Type{ //nolint:gochecknoglobals
 	attr.ImpersonateServiceAccount: types.StringType,
+	attr.ProjectID:                 types.StringType,
+	attr.InstanceID:                types.StringType,
 }
 
 var postgresqlAuthAttributeTypes = map[string]tfattr.Type{ //nolint:gochecknoglobals
@@ -141,25 +128,6 @@ func (r *postgresqlResource) Metadata(_ context.Context, _ resource.MetadataRequ
 	resp.TypeName = TwingatePostgreSQLResource
 }
 
-func (r *postgresqlResource) Configure(_ context.Context, req resource.ConfigureRequest, _ *resource.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
-	}
-
-	providerData, ok := req.ProviderData.(*providerdata.ProviderData)
-	if !ok {
-		return
-	}
-
-	r.client = providerData.Client
-	r.defaultTags = providerData.DefaultTags
-}
-
-// ModifyPlan merges provider default tags with the user-declared tags into `tags_all`.
-func (r *postgresqlResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	planTagsAll(ctx, req, resp, r.defaultTags)
-}
-
 func (r *postgresqlResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root(attr.ID), req, resp)
 
@@ -170,14 +138,13 @@ func (r *postgresqlResource) ImportState(ctx context.Context, req resource.Impor
 		return
 	}
 
-	setImportedTags(ctx, &resp.State, res.Tags, r.defaultTags)
+	setImportedBaseResource(ctx, &resp.State, &resp.Diagnostics, res.BaseResource, r.defaultTags)
 }
 
-//nolint:funlen
 func (r *postgresqlResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "PostgreSQL Resources are Twingate resources that give access to a PostgreSQL database through a Gateway.",
-		Attributes: map[string]schema.Attribute{
+		Attributes: withBaseAttributes(map[string]schema.Attribute{
 			attr.ID: schema.StringAttribute{
 				Computed:    true,
 				Description: "Autogenerated ID of the PostgreSQL Resource.",
@@ -204,36 +171,6 @@ func (r *postgresqlResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Required:    true,
 				Description: "The ID of the Remote Network the PostgreSQL Resource belongs to.",
 			},
-			attr.IsVisible: schema.BoolAttribute{
-				Optional:    true,
-				Computed:    true,
-				Description: "Controls whether this Resource will be visible in the main Resource list in the Twingate Client. Default is `true`.",
-				PlanModifiers: []planmodifier.Bool{
-					boolplanmodifier.UseStateForUnknown(),
-				},
-				Default: booldefault.StaticBool(true),
-			},
-			attr.Alias: schema.StringAttribute{
-				Optional:      true,
-				Description:   "Set a DNS alias address for the Resource. Must be a DNS-valid name string.",
-				PlanModifiers: []planmodifier.String{customplanmodifier.CaseInsensitiveDiff()},
-			},
-			attr.SecurityPolicyID: schema.StringAttribute{
-				Optional:    true,
-				Computed:    true,
-				Description: "The ID of a `twingate_security_policy` to set as this Resource's Security Policy. Default is 'Null' which points to `Default Policy` on Admin console.",
-				PlanModifiers: []planmodifier.String{
-					customplanmodifier.UseNullStringWhenValueOmitted(),
-				},
-			},
-			attr.Tags: schema.MapAttribute{
-				ElementType: types.StringType,
-				Optional:    true,
-				Computed:    true,
-				Description: "A map of key-value pair tags to set on this resource.",
-				Default:     mapdefault.StaticValue(types.MapNull(types.StringType)),
-			},
-			attr.TagsAll: tagsAllAttribute(),
 			attr.Database: schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
@@ -246,11 +183,8 @@ func (r *postgresqlResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			attr.Downstream: postgresqlDownstream(),
 			attr.Upstream:   postgresqlUpstream(),
 			attr.Auths:      postgresqlAuths(),
-		},
-		Blocks: map[string]schema.Block{
-			attr.AccessPolicy: accessPolicyBlock(),
-			attr.AccessGroup:  groupAccessBlock(),
-		},
+		}),
+		Blocks: accessBlocks(),
 	}
 }
 
@@ -323,10 +257,9 @@ func postgresqlAuths() schema.SetNestedAttribute {
 		Required: true,
 		Description: "The database users this Resource connects as, and how the Gateway authenticates each. " +
 			"Each entry sets exactly one of `password`, `aws_iam` or `gcp_iam`. " +
-			fmt.Sprintf("The API currently accepts at most %d entry.", model.MaxPostgreSQLAuths),
+			"At least one entry is required and no two entries may use the same database user.",
 		Validators: []validator.Set{
 			setvalidator.SizeAtLeast(1),
-			setvalidator.SizeAtMost(model.MaxPostgreSQLAuths),
 		},
 		NestedObject: schema.NestedAttributeObject{
 			Attributes: map[string]schema.Attribute{
@@ -365,6 +298,13 @@ func postgresqlAuths() schema.SetNestedAttribute {
 								stringvalidator.RegexMatches(gcpServiceAccountRegexp, "must end in "+model.GCPServiceAccountSuffix),
 							},
 						},
+						attr.ProjectID: schema.StringAttribute{
+							Optional: true,
+							Computed: true,
+							Description: "The ID of the Google Cloud project that contains the GCP database instance. " +
+								"When empty or omitted, the Gateway uses the project it runs in.",
+						},
+						attr.InstanceID: requiredNonEmptyString("The ID of the GCP database instance."),
 					},
 				},
 			},
@@ -397,10 +337,13 @@ func (r *postgresqlResource) ValidateConfig(ctx context.Context, req resource.Va
 
 		var authModel postgresqlAuthModel
 
-		resp.Diagnostics.Append(obj.As(ctx, &authModel, basetypes.ObjectAsOptions{})...)
+		// Only a failed conversion skips the entry: an error reported for an
+		// earlier entry must not hide the problems of the ones after it.
+		diags := obj.As(ctx, &authModel, basetypes.ObjectAsOptions{})
+		resp.Diagnostics.Append(diags...)
 
-		if resp.Diagnostics.HasError() {
-			return
+		if diags.HasError() {
+			continue
 		}
 
 		if !validateAuthMethodCount(authModel, elementPath, &resp.Diagnostics) {
@@ -507,10 +450,81 @@ func postgresqlAuthFromTerraform(ctx context.Context, auth postgresqlAuthModel, 
 
 		return model.PostgreSQLAuth{GCPIAM: &model.PostgreSQLGCPIAMAuth{
 			ImpersonateServiceAccount: gcpIAM.ImpersonateServiceAccount.ValueString(),
+			ProjectID:                 nonEmptyStringPointer(gcpIAM.ProjectID),
+			InstanceID:                gcpIAM.InstanceID.ValueString(),
 		}}, !gcpIAM.ImpersonateServiceAccount.IsUnknown()
 	}
 
 	return model.PostgreSQLAuth{}, false
+}
+
+// nonEmptyStringPointer returns nil for a null, unknown or empty string.
+func nonEmptyStringPointer(value types.String) *string {
+	if value.ValueString() == "" {
+		return nil
+	}
+
+	return value.ValueStringPointer()
+}
+
+// emptyProjectAccounts returns the service accounts of the GCP IAM auths that
+// set `project_id` to an empty string. Service accounts are unique within a
+// resource, so they identify the entry.
+func emptyProjectAccounts(ctx context.Context, auths types.Set) map[string]bool {
+	accounts := make(map[string]bool)
+
+	if auths.IsNull() || auths.IsUnknown() {
+		return accounts
+	}
+
+	var authModels []postgresqlAuthModel
+
+	if auths.ElementsAs(ctx, &authModels, false).HasError() {
+		return accounts
+	}
+
+	for _, auth := range authModels {
+		if auth.GCPIAM.IsNull() || auth.GCPIAM.IsUnknown() {
+			continue
+		}
+
+		var gcpIAM postgresqlGCPIAMAuthModel
+
+		if auth.GCPIAM.As(ctx, &gcpIAM, basetypes.ObjectAsOptions{}).HasError() {
+			continue
+		}
+
+		if !gcpIAM.ProjectID.IsNull() && !gcpIAM.ProjectID.IsUnknown() && gcpIAM.ProjectID.ValueString() == "" {
+			accounts[gcpIAM.ImpersonateServiceAccount.ValueString()] = true
+		}
+	}
+
+	return accounts
+}
+
+// keepEmptyProjects restores an explicitly empty `project_id` on the remote
+// auths. An empty value asks the Gateway to use its own project, exactly like
+// an omitted one, so the API answers with null or with the project it
+// resolved; the state must still hold the configured "".
+func keepEmptyProjects(ctx context.Context, prior types.Set, remote []model.PostgreSQLAuth) []model.PostgreSQLAuth {
+	accounts := emptyProjectAccounts(ctx, prior)
+	if len(accounts) == 0 {
+		return remote
+	}
+
+	res := make([]model.PostgreSQLAuth, 0, len(remote))
+
+	for _, auth := range remote {
+		if auth.GCPIAM != nil && accounts[auth.GCPIAM.ImpersonateServiceAccount] {
+			gcpIAM := *auth.GCPIAM
+			gcpIAM.ProjectID = new(string)
+			auth.GCPIAM = &gcpIAM
+		}
+
+		res = append(res, auth)
+	}
+
+	return res
 }
 
 func postgresqlAuthsFromTerraform(ctx context.Context, auths types.Set, diagnostics *diag.Diagnostics) []model.PostgreSQLAuth {
@@ -561,6 +575,8 @@ func postgresqlAuthObject(auth model.PostgreSQLAuth) (types.Object, diag.Diagnos
 	case auth.GCPIAM != nil:
 		obj, diags = types.ObjectValue(postgresqlGCPIAMAuthAttributeTypes, map[string]tfattr.Value{
 			attr.ImpersonateServiceAccount: types.StringValue(auth.GCPIAM.ImpersonateServiceAccount),
+			attr.ProjectID:                 types.StringPointerValue(auth.GCPIAM.ProjectID),
+			attr.InstanceID:                types.StringValue(auth.GCPIAM.InstanceID),
 		})
 		attributes[attr.GCPIAM] = obj
 	}
@@ -652,16 +668,9 @@ func postgresqlUpstreamFromTerraform(ctx context.Context, obj types.Object, diag
 }
 
 func (r *postgresqlResource) buildResource(ctx context.Context, plan *postgresqlResourceModel, diagnostics *diag.Diagnostics, operation string) *model.PostgreSQLResource {
-	accessGroups, err := getGroupAccessAttribute(plan.GroupAccess)
+	pam, err := convertPAMResource(&plan.pamResourceModel)
 	if err != nil {
-		addErr(diagnostics, fmt.Errorf("failed to parse access_group: %w", err), operation, TwingatePostgreSQLResource)
-
-		return nil
-	}
-
-	accessPolicy, err := getAccessPolicyAttribute(plan.AccessPolicy)
-	if err != nil {
-		addErr(diagnostics, fmt.Errorf("failed to parse access_policy: %w", err), operation, TwingatePostgreSQLResource)
+		addErr(diagnostics, err, operation, TwingatePostgreSQLResource)
 
 		return nil
 	}
@@ -675,20 +684,11 @@ func (r *postgresqlResource) buildResource(ctx context.Context, plan *postgresql
 	}
 
 	return &model.PostgreSQLResource{
-		Name:             plan.Name.ValueString(),
-		Address:          plan.Address.ValueString(),
-		GatewayID:        plan.GatewayID.ValueString(),
-		RemoteNetworkID:  plan.RemoteNetworkID.ValueString(),
-		IsVisible:        getOptionalBool(plan.IsVisible),
-		Alias:            getOptionalString(plan.Alias),
-		SecurityPolicyID: plan.SecurityPolicyID.ValueStringPointer(),
-		Tags:             getKeyValueMap(plan.TagsAll),
-		Database:         plan.Database.ValueString(),
-		Downstream:       downstream,
-		Upstream:         upstream,
-		Auths:            auths,
-		AccessPolicy:     accessPolicy,
-		GroupsAccess:     accessGroups,
+		PAMResource: pam,
+		Database:    plan.Database.ValueString(),
+		Downstream:  downstream,
+		Upstream:    upstream,
+		Auths:       auths,
 	}
 }
 
@@ -740,59 +740,55 @@ func (r *postgresqlResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 
-	if !plan.GroupAccess.Equal(state.GroupAccess) {
-		if err := r.updateResourceAccess(ctx, state.ID.ValueString(), state.GroupAccess, input.GroupsAccess); err != nil {
-			addErr(&resp.Diagnostics, err, operationUpdate, TwingatePostgreSQLResource)
-
-			return
-		}
-	}
-
 	input.ID = state.ID.ValueString()
 
-	res, err := r.client.UpdatePostgreSQLResource(ctx, input)
+	if err := updateResourceAccess(ctx, r.client, input.ID, convertAuthoritativeFlag(plan.IsAuthoritative), plan.accessModel, state.accessModel, baseResourceAccess(input.BaseResource), r.readAccess(input.ID)); err != nil {
+		addErr(&resp.Diagnostics, err, operationUpdate, TwingatePostgreSQLResource)
+
+		return
+	}
+
+	var (
+		res *model.PostgreSQLResource
+		err error
+	)
+
+	if isPostgreSQLResourceChanged(&plan, &state) {
+		res, err = r.client.UpdatePostgreSQLResource(ctx, input)
+	} else {
+		res, err = r.client.ReadPostgreSQLResource(ctx, input.ID)
+		if res != nil {
+			keepPlannedAccess(&res.PAMResource, input.PAMResource)
+		}
+	}
 
 	r.helper(ctx, res, &plan, &resp.State, &resp.Diagnostics, err, operationUpdate)
 }
 
-func (r *postgresqlResource) updateResourceAccess(ctx context.Context, resourceID string, stateGroupAccess types.Set, planGroups []model.AccessGroup) error {
-	oldGroups, err := getGroupAccessAttribute(stateGroupAccess)
-	if err != nil {
-		return fmt.Errorf("failed to parse access_group: %w", err)
-	}
+// isPostgreSQLResourceChanged reports whether the update mutation is needed.
+func isPostgreSQLResourceChanged(plan, state *postgresqlResourceModel) bool {
+	return isPAMResourceChanged(&plan.pamResourceModel, &state.pamResourceModel) ||
+		!plan.Database.Equal(state.Database) ||
+		!plan.Downstream.Equal(state.Downstream) ||
+		!plan.Upstream.Equal(state.Upstream) ||
+		!plan.Auths.Equal(state.Auths)
+}
 
-	idsToDelete := setDifferenceGroups(oldGroups, planGroups)
-	if err := r.client.RemoveResourceAccess(ctx, resourceID, idsToDelete); err != nil {
-		return fmt.Errorf("failed to remove resource access: %w", err)
-	}
+func (r *postgresqlResource) readAccess(resourceID string) func(ctx context.Context) (resourceAccess, error) {
+	return func(ctx context.Context) (resourceAccess, error) {
+		remote, err := r.client.ReadPostgreSQLResource(ctx, resourceID)
+		if err != nil {
+			return resourceAccess{}, err //nolint:wrapcheck
+		}
 
-	current, err := r.client.ReadPostgreSQLResource(ctx, resourceID)
-	if err != nil {
-		return fmt.Errorf("failed to read resource access: %w", err)
+		return baseResourceAccess(remote.BaseResource), nil
 	}
-
-	groupsToAdd := setDifferenceGroupAccess(planGroups, current.GroupsAccess)
-	if err := r.client.AddResourceAccess(ctx, resourceID, convertResourceAccess(nil, groupsToAdd)); err != nil {
-		return fmt.Errorf("failed to add resource access: %w", err)
-	}
-
-	return nil
 }
 
 func (r *postgresqlResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
-	var state postgresqlResourceModel
-
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	err := r.client.DeletePostgreSQLResource(ctx, state.ID.ValueString())
-	addErr(&resp.Diagnostics, err, operationDelete, TwingatePostgreSQLResource)
+	deleteResource(ctx, req, resp, TwingatePostgreSQLResource, r.client.DeletePostgreSQLResource)
 }
 
-//nolint:funlen
 func (r *postgresqlResource) helper(ctx context.Context, res *model.PostgreSQLResource, state *postgresqlResourceModel, respState *tfsdk.State, diagnostics *diag.Diagnostics, err error, operation string) {
 	if err != nil {
 		if errors.Is(err, client.ErrGraphqlResultIsEmpty) {
@@ -806,24 +802,11 @@ func (r *postgresqlResource) helper(ctx context.Context, res *model.PostgreSQLRe
 		return
 	}
 
-	state.ID = types.StringValue(res.ID)
-	state.Name = types.StringValue(res.Name)
-	state.Address = types.StringValue(res.Address)
-	state.GatewayID = types.StringValue(res.GatewayID)
-	state.RemoteNetworkID = types.StringValue(res.RemoteNetworkID)
-	state.SecurityPolicyID = types.StringPointerValue(res.SecurityPolicyID)
-	state.Database = types.StringValue(res.Database)
+	setPAMResourceState(ctx, &state.pamResourceModel, res.PAMResource, diagnostics)
 
-	if !state.IsVisible.IsNull() || res.IsVisible != nil {
-		state.IsVisible = types.BoolPointerValue(res.IsVisible)
+	if diagnostics.HasError() {
+		return
 	}
-
-	if !state.Alias.IsNull() {
-		state.Alias = types.StringPointerValue(res.Alias)
-	}
-
-	// `tags` keeps the user-declared value; `tags_all` mirrors the API so drift shows there.
-	state.TagsAll = utils.ConvertMapValue(res.Tags)
 
 	downstream, diags := postgresqlDownstreamObject(ctx, res.Downstream)
 	diagnostics.Append(diags...)
@@ -831,41 +814,17 @@ func (r *postgresqlResource) helper(ctx context.Context, res *model.PostgreSQLRe
 	upstream, diags := postgresqlUpstreamObject(ctx, res.Upstream)
 	diagnostics.Append(diags...)
 
-	auths, diags := postgresqlAuthsToTerraform(res.Auths)
+	auths, diags := postgresqlAuthsToTerraform(keepEmptyProjects(ctx, state.Auths, res.Auths))
 	diagnostics.Append(diags...)
 
 	if diagnostics.HasError() {
 		return
 	}
 
+	state.Database = types.StringValue(res.Database)
 	state.Downstream = downstream
 	state.Upstream = upstream
 	state.Auths = auths
-
-	referenceAccessPolicy, err := getAccessPolicyAttribute(state.AccessPolicy)
-	if err != nil {
-		diagnostics.AddAttributeError(
-			path.Root(attr.AccessPolicy),
-			"failed to parse access_policy attribute",
-			err.Error(),
-		)
-
-		return
-	}
-
-	accessPolicy, diags := convertAccessPolicyToTerraform(ctx, res.AccessPolicy, referenceAccessPolicy)
-	diagnostics.Append(diags...)
-
-	state.AccessPolicy = accessPolicy
-
-	groupAccess, diags := convertGroupsAccessToTerraform(ctx, res.GroupsAccess, state.GroupAccess)
-	diagnostics.Append(diags...)
-
-	state.GroupAccess = groupAccess
-
-	if diagnostics.HasError() {
-		return
-	}
 
 	diags = respState.Set(ctx, state)
 	diagnostics.Append(diags...)

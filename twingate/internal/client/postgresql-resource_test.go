@@ -19,7 +19,8 @@ const postgreSQLAuthsJSON = `[
 	{"__typename": "PostgreSQLPasswordAuth", "user": "viewer", "credential": "prod-viewer"},
 	{"__typename": "PostgreSQLAWSIAMAuth", "user": "rds", "region": "us-east-1", "assumeRoleArn": "arn:aws:iam::123456789012:role/db"},
 	{"__typename": "PostgreSQLAWSIAMAuth", "user": "rds2", "region": "eu-west-1", "assumeRoleArn": ""},
-	{"__typename": "PostgreSQLGCPIAMAuth", "impersonateServiceAccount": "sa@proj.iam.gserviceaccount.com"},
+	{"__typename": "PostgreSQLGCPIAMAuth", "impersonateServiceAccount": "sa@proj.iam.gserviceaccount.com", "projectId": "acme-prod", "instanceId": "acme-db-prod"},
+	{"__typename": "PostgreSQLGCPIAMAuth", "impersonateServiceAccount": "sa2@proj.iam.gserviceaccount.com", "projectId": "", "instanceId": "acme-db-dev"},
 	{"__typename": "PostgreSQLFutureAuth"}
 ]`
 
@@ -43,12 +44,14 @@ const postgreSQLEntity = `{
 
 func expectedPostgreSQLAuths() []model.PostgreSQLAuth {
 	roleARN := "arn:aws:iam::123456789012:role/db"
+	projectID := "acme-prod"
 
 	return []model.PostgreSQLAuth{
 		{Password: &model.PostgreSQLPasswordAuth{User: "viewer", Credential: "prod-viewer"}},
 		{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: "rds", Region: "us-east-1", AssumeRoleARN: &roleARN}},
 		{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: "rds2", Region: "eu-west-1"}},
-		{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa@proj.iam.gserviceaccount.com"}},
+		{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa@proj.iam.gserviceaccount.com", ProjectID: &projectID, InstanceID: "acme-db-prod"}},
+		{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa2@proj.iam.gserviceaccount.com", InstanceID: "acme-db-dev"}},
 	}
 }
 
@@ -56,49 +59,60 @@ func expectedPostgreSQLResource() *model.PostgreSQLResource {
 	isVisible := true
 
 	return &model.PostgreSQLResource{
-		ID:              "pg-1",
-		Name:            "pg-resource",
-		Address:         "db.internal",
-		GatewayID:       "gw-1",
-		RemoteNetworkID: "rn-1",
-		IsVisible:       &isVisible,
-		Tags:            map[string]string{"env": "prod"},
-		Database:        "orders",
-		Downstream:      model.PostgreSQLDownstream{Port: 15432},
-		Upstream:        model.PostgreSQLUpstream{Port: 5432, TLSMode: model.TLSClientModeVerifyCA},
-		Auths:           expectedPostgreSQLAuths(),
+		PAMResource: model.PAMResource{
+			BaseResource: model.BaseResource{
+				ID:              "pg-1",
+				Name:            "pg-resource",
+				Address:         "db.internal",
+				RemoteNetworkID: "rn-1",
+				IsVisible:       &isVisible,
+				Tags:            map[string]string{"env": "prod"},
+			},
+			GatewayID: "gw-1",
+		},
+		Database:   "orders",
+		Downstream: model.PostgreSQLDownstream{Port: 15432},
+		Upstream:   model.PostgreSQLUpstream{Port: 5432, TLSMode: model.TLSClientModeVerifyCA},
+		Auths:      expectedPostgreSQLAuths(),
 	}
 }
 
 func postgreSQLInput() *model.PostgreSQLResource {
 	roleARN := "arn:aws:iam::123456789012:role/db"
+	projectID := "acme-prod"
 
 	return &model.PostgreSQLResource{
-		Name:            "pg-resource",
-		Address:         "db.internal",
-		GatewayID:       "gw-1",
-		RemoteNetworkID: "rn-1",
-		Database:        "orders",
-		Downstream:      model.PostgreSQLDownstream{Port: 15432},
-		Upstream:        model.PostgreSQLUpstream{Port: 5432, TLSMode: model.TLSClientModeVerifyCA},
+		PAMResource: model.PAMResource{
+			BaseResource: model.BaseResource{
+				Name:            "pg-resource",
+				Address:         "db.internal",
+				RemoteNetworkID: "rn-1",
+			},
+			GatewayID: "gw-1",
+		},
+		Database:   "orders",
+		Downstream: model.PostgreSQLDownstream{Port: 15432},
+		Upstream:   model.PostgreSQLUpstream{Port: 5432, TLSMode: model.TLSClientModeVerifyCA},
 		Auths: []model.PostgreSQLAuth{
 			{Password: &model.PostgreSQLPasswordAuth{User: "viewer", Credential: "prod-viewer"}},
 			{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: "rds", Region: "us-east-1", AssumeRoleARN: &roleARN}},
 			{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: "rds2", Region: "eu-west-1"}},
-			{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa@proj.iam.gserviceaccount.com"}},
+			{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa@proj.iam.gserviceaccount.com", ProjectID: &projectID, InstanceID: "acme-db-prod"}},
+			{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa2@proj.iam.gserviceaccount.com", InstanceID: "acme-db-dev"}},
 			{}, // no method set - skipped
 		},
 	}
 }
 
 // expectedPostgreSQLAuthVariables is the `auths` variable the API receives for
-// postgreSQLInput: one key per entry, and a null assumeRoleArn when unset.
+// postgreSQLInput: one key per entry, and a null assumeRoleArn or projectId when unset.
 func expectedPostgreSQLAuthVariables() []any {
 	return []any{
 		map[string]any{"password": map[string]any{"user": "viewer", "credential": "prod-viewer"}},
 		map[string]any{"awsIam": map[string]any{"user": "rds", "region": "us-east-1", "assumeRoleArn": "arn:aws:iam::123456789012:role/db"}},
 		map[string]any{"awsIam": map[string]any{"user": "rds2", "region": "eu-west-1", "assumeRoleArn": nil}},
-		map[string]any{"gcpIam": map[string]any{"impersonateServiceAccount": "sa@proj.iam.gserviceaccount.com"}},
+		map[string]any{"gcpIam": map[string]any{"impersonateServiceAccount": "sa@proj.iam.gserviceaccount.com", "projectId": "acme-prod", "instanceId": "acme-db-prod"}},
+		map[string]any{"gcpIam": map[string]any{"impersonateServiceAccount": "sa2@proj.iam.gserviceaccount.com", "projectId": nil, "instanceId": "acme-db-dev"}},
 	}
 }
 
@@ -155,8 +169,8 @@ func TestReadPostgreSQLResources(t *testing.T) {
 				{"node":{"__typename":"PostgreSQLResource","id":"pg-2","name":"pg-resource-2"}}
 			]}}}`,
 			expected: []*model.PostgreSQLResource{
-				{ID: "pg-1", Name: "pg-resource-1"},
-				{ID: "pg-2", Name: "pg-resource-2"},
+				{PAMResource: model.PAMResource{BaseResource: model.BaseResource{ID: "pg-1", Name: "pg-resource-1"}}},
+				{PAMResource: model.PAMResource{BaseResource: model.BaseResource{ID: "pg-2", Name: "pg-resource-2"}}},
 			},
 		},
 		{
@@ -194,6 +208,7 @@ func TestReadPostgreSQLResource(t *testing.T) {
 	expected := expectedPostgreSQLResource()
 	securityPolicyID := "sp-2"
 	expected.GroupsAccess = []model.AccessGroup{{GroupID: "g-1", SecurityPolicyID: &securityPolicyID}}
+	expected.ServiceAccounts = []string{"sa-1"}
 
 	cases := []struct {
 		name         string

@@ -8,7 +8,7 @@ import (
 )
 
 func TestPostgreSQLResourceQueriesIsEmptyAndToModel(t *testing.T) {
-	entity := &gqlPostgreSQLResource{IDName: IDName{ID: graphql.ID("pg-1")}}
+	entity := &gqlPostgreSQLResource{gqlPAMResource: gqlPAMResource{gqlBaseResource: gqlBaseResource{IDName: IDName{ID: graphql.ID("pg-1")}}}}
 
 	assert.True(t, CreatePostgreSQLResource{}.IsEmpty())
 	assert.Nil(t, CreatePostgreSQLResource{}.ToModel())
