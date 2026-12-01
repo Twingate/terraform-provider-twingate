@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/client"
@@ -38,6 +37,9 @@ var (
 )
 
 var gcpServiceAccountRegexp = regexp.MustCompile(`^.+` + regexp.QuoteMeta(model.GCPServiceAccountSuffix) + `$`)
+
+// gcpInstanceIDRegexp mirrors the API rule for a Cloud SQL instance ID.
+var gcpInstanceIDRegexp = regexp.MustCompile(`^[a-zA-Z0-9-]{1,98}$`)
 
 func NewPostgreSQLResourceResource() resource.Resource {
 	return &postgresqlResource{}
@@ -119,10 +121,6 @@ var postgresqlAuthAttributeTypes = map[string]tfattr.Type{ //nolint:gochecknoglo
 	attr.AWSIAM:   types.ObjectType{AttrTypes: postgresqlAWSIAMAuthAttributeTypes},
 	attr.GCPIAM:   types.ObjectType{AttrTypes: postgresqlGCPIAMAuthAttributeTypes},
 }
-
-// iamTLSModes are the upstream TLS modes the API accepts for IAM auths: the
-// Gateway only sends an IAM token over a verified TLS connection.
-var iamTLSModes = []string{model.TLSClientModeVerifyFull, model.TLSClientModeVerifyCA} //nolint:gochecknoglobals
 
 func (r *postgresqlResource) Metadata(_ context.Context, _ resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = TwingatePostgreSQLResource
@@ -232,7 +230,7 @@ func postgresqlUpstream() schema.SingleNestedAttribute {
 				Optional: true,
 				Computed: true,
 				Description: `How the Gateway verifies TLS on the upstream connection. One of "VERIFY_FULL", "VERIFY_CA", "INSECURE" or "NONE". ` +
-					`Defaults to "VERIFY_FULL". Must be "VERIFY_FULL" or "VERIFY_CA" when any of the auths uses ` + "`aws_iam` or `gcp_iam`.",
+					`Defaults to "VERIFY_FULL". It applies to ` + "`password` auths and is ignored when every auth uses `aws_iam` or `gcp_iam`.",
 				Default: stringdefault.StaticString(model.TLSClientModeVerifyFull),
 				Validators: []validator.String{
 					stringvalidator.OneOf(model.TLSClientModes...),
@@ -248,6 +246,36 @@ func requiredNonEmptyString(description string) schema.StringAttribute {
 		Description: description,
 		Validators: []validator.String{
 			stringvalidator.LengthAtLeast(1),
+		},
+	}
+}
+
+func postgresqlGCPIAMAuth() schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Optional:    true,
+		Description: "Authenticate with GCP IAM.",
+		Attributes: map[string]schema.Attribute{
+			attr.ImpersonateServiceAccount: schema.StringAttribute{
+				Required: true,
+				Description: "The email of the GCP service account to impersonate before connecting. It must end in `" +
+					model.GCPServiceAccountSuffix + "`.",
+				Validators: []validator.String{
+					stringvalidator.RegexMatches(gcpServiceAccountRegexp, "must end in "+model.GCPServiceAccountSuffix),
+				},
+			},
+			attr.ProjectID: schema.StringAttribute{
+				Optional: true,
+				Computed: true,
+				Description: "The ID of the Google Cloud project that contains the GCP database instance. " +
+					"When empty or omitted, the Gateway uses the project it runs in.",
+			},
+			attr.InstanceID: schema.StringAttribute{
+				Required:    true,
+				Description: "The ID of the GCP database instance. It must be 1 to 98 alphanumeric characters or hyphens.",
+				Validators: []validator.String{
+					stringvalidator.RegexMatches(gcpInstanceIDRegexp, "must be 1 to 98 alphanumeric characters or hyphens"),
+				},
+			},
 		},
 	}
 }
@@ -286,35 +314,14 @@ func postgresqlAuths() schema.SetNestedAttribute {
 						},
 					},
 				},
-				attr.GCPIAM: schema.SingleNestedAttribute{
-					Optional:    true,
-					Description: "Authenticate with GCP IAM.",
-					Attributes: map[string]schema.Attribute{
-						attr.ImpersonateServiceAccount: schema.StringAttribute{
-							Required: true,
-							Description: "The email of the GCP service account to impersonate before connecting. It must end in `" +
-								model.GCPServiceAccountSuffix + "`.",
-							Validators: []validator.String{
-								stringvalidator.RegexMatches(gcpServiceAccountRegexp, "must end in "+model.GCPServiceAccountSuffix),
-							},
-						},
-						attr.ProjectID: schema.StringAttribute{
-							Optional: true,
-							Computed: true,
-							Description: "The ID of the Google Cloud project that contains the GCP database instance. " +
-								"When empty or omitted, the Gateway uses the project it runs in.",
-						},
-						attr.InstanceID: requiredNonEmptyString("The ID of the GCP database instance."),
-					},
-				},
+				attr.GCPIAM: postgresqlGCPIAMAuth(),
 			},
 		},
 	}
 }
 
 // ValidateConfig checks the rules that span several attributes: each auth sets
-// exactly one method, database users are unique, and IAM auths need a verified
-// upstream TLS mode. Unknown values are skipped; they are checked again at apply.
+// exactly one method and database users are unique. Unknown values are skipped; they are checked again at apply.
 func (r *postgresqlResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config postgresqlResourceModel
 
@@ -325,7 +332,6 @@ func (r *postgresqlResource) ValidateConfig(ctx context.Context, req resource.Va
 	}
 
 	users := make(map[string]bool)
-	hasIAM := false
 
 	for _, element := range config.Auths.Elements() {
 		obj, ok := element.(types.Object)
@@ -355,8 +361,6 @@ func (r *postgresqlResource) ValidateConfig(ctx context.Context, req resource.Va
 			continue
 		}
 
-		hasIAM = hasIAM || auth.IsIAM()
-
 		user := auth.DatabaseUser()
 		if users[user] {
 			resp.Diagnostics.AddAttributeError(elementPath, "Duplicate database user",
@@ -364,10 +368,6 @@ func (r *postgresqlResource) ValidateConfig(ctx context.Context, req resource.Va
 		}
 
 		users[user] = true
-	}
-
-	if hasIAM {
-		validateIAMTLSMode(ctx, config.Upstream, &resp.Diagnostics)
 	}
 }
 
@@ -394,28 +394,6 @@ func validateAuthMethodCount(auth postgresqlAuthModel, elementPath path.Path, di
 	}
 
 	return true
-}
-
-func validateIAMTLSMode(ctx context.Context, upstreamObj types.Object, diagnostics *diag.Diagnostics) {
-	// An omitted upstream falls back to the VERIFY_FULL default.
-	if upstreamObj.IsNull() || upstreamObj.IsUnknown() {
-		return
-	}
-
-	var upstream postgresqlUpstreamModel
-
-	diagnostics.Append(upstreamObj.As(ctx, &upstream, basetypes.ObjectAsOptions{})...)
-
-	if upstream.TLSMode.IsNull() || upstream.TLSMode.IsUnknown() {
-		return
-	}
-
-	if !slices.Contains(iamTLSModes, upstream.TLSMode.ValueString()) {
-		diagnostics.AddAttributeError(path.Root(attr.Upstream).AtName(attr.TLSMode), "Invalid upstream TLS mode",
-			fmt.Sprintf("`%s` must be %q or %q when any `%s` entry uses `%s` or `%s`, got %q.",
-				attr.TLSMode, model.TLSClientModeVerifyFull, model.TLSClientModeVerifyCA, attr.Auths, attr.AWSIAM, attr.GCPIAM,
-				upstream.TLSMode.ValueString()))
-	}
 }
 
 // postgresqlAuthFromTerraform converts one auths entry. The bool is false when

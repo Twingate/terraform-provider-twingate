@@ -133,6 +133,7 @@ func TestAccTwingatePostgreSQLResourceIAMAuths(t *testing.T) {
 		gatewayAddress string
 		auth           string
 		expected       map[string]string
+		importIgnore   []string
 	}{
 		{
 			name:           "aws_iam",
@@ -164,6 +165,8 @@ func TestAccTwingatePostgreSQLResourceIAMAuths(t *testing.T) {
 				attr.PathAttr(attr.GCPIAM, attr.ProjectID):                 "",
 				attr.PathAttr(attr.GCPIAM, attr.InstanceID):                "acme-db-prod",
 			},
+			// the API holds no project, so an import reads null where the config says ""
+			importIgnore: []string{attr.PathAttr(attr.Auths, "0", attr.GCPIAM, attr.ProjectID)},
 		},
 		{
 			// project_id is optional: the Gateway falls back to the project it runs in
@@ -202,20 +205,21 @@ func TestAccTwingatePostgreSQLResourceIAMAuths(t *testing.T) {
 						sdk.TestCheckTypeSetElemNestedAttrs(setup.theResource, attr.Auths+".*", c.expected),
 					),
 				},
-				pgImportStep(setup.theResource),
+				pgImportStep(setup.theResource, c.importIgnore...),
 			))
 		})
 	}
 }
 
 // pgImportStep imports the resource and compares it with the applied state.
-func pgImportStep(theResource string) sdk.TestStep {
+// The extra attributes are left out of the comparison.
+func pgImportStep(theResource string, ignore ...string) sdk.TestStep {
 	return sdk.TestStep{
 		ResourceName:      theResource,
 		ImportState:       true,
 		ImportStateVerify: true,
 		// import brings in the API default access_policy, which the config does not declare
-		ImportStateVerifyIgnore: []string{attr.AccessPolicy},
+		ImportStateVerifyIgnore: append([]string{attr.AccessPolicy}, ignore...),
 	}
 }
 
@@ -354,7 +358,7 @@ func TestAccTwingatePostgreSQLResourceUpdateAuths(t *testing.T) {
 			),
 		},
 		sdk.TestStep{
-			// With the last IAM entry gone, an unverified TLS mode is allowed again.
+			// Switch to password auths only, over an unverified TLS mode.
 			Config:           setup.config(pgUpstream(5432, model.TLSClientModeNone), editorPasswordAuth, pgPasswordAuth),
 			ConfigPlanChecks: pgExpectUpdate(setup.theResource),
 			Check: acctests.ComposeTestCheckFunc(
@@ -549,21 +553,19 @@ func TestAccTwingatePostgreSQLResource_InvalidConfig(t *testing.T) {
 			expectedErr: regexp.MustCompile(`Duplicate database user`),
 		},
 		{
-			name:        "IAM auth next to password auths over unverified TLS",
-			extra:       pgUpstream(5432, model.TLSClientModeNone),
-			auths:       []string{pgPasswordAuth, pgAWSIAMAuth},
-			expectedErr: regexp.MustCompile(`Invalid upstream TLS mode`),
-		},
-		{
-			name:        "IAM auth over unverified TLS",
-			extra:       pgUpstream(5432, model.TLSClientModeInsecure),
-			auths:       []string{pgGCPIAMAuth},
-			expectedErr: regexp.MustCompile(`Invalid upstream TLS mode`),
-		},
-		{
 			name:        "GCP service account without suffix",
 			auths:       []string{`{ gcp_iam = { impersonate_service_account = "viewer@example.com", instance_id = "acme-db-prod" } }`},
 			expectedErr: regexp.MustCompile(`must end in`),
+		},
+		{
+			name:        "GCP instance ID with a colon",
+			auths:       []string{`{ gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com", instance_id = "test:cluster" } }`},
+			expectedErr: regexp.MustCompile(`alphanumeric characters or hyphens`),
+		},
+		{
+			name:        "empty GCP instance ID",
+			auths:       []string{`{ gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com", instance_id = "" } }`},
+			expectedErr: regexp.MustCompile(`alphanumeric characters or hyphens`),
 		},
 		{
 			name:        "GCP IAM auth without instance",

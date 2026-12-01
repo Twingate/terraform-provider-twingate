@@ -3,6 +3,7 @@ package resource
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
@@ -157,6 +158,19 @@ func validatePostgreSQLConfig(t *testing.T, config postgresqlResourceModel) []st
 	return summaries
 }
 
+func TestGCPInstanceIDRegexp(t *testing.T) {
+	valid := []string{"a", "acme-db-prod", "Acme-DB-1", "123", strings.Repeat("a", 98)}
+	invalid := []string{"", "test:cluster", "proj:region:instance", "acme_db", "acme db", "acme.db", strings.Repeat("a", 99)}
+
+	for _, id := range valid {
+		assert.True(t, gcpInstanceIDRegexp.MatchString(id), "expected %q to be valid", id)
+	}
+
+	for _, id := range invalid {
+		assert.False(t, gcpInstanceIDRegexp.MatchString(id), "expected %q to be invalid", id)
+	}
+}
+
 func TestPostgreSQLResourceValidateConfig(t *testing.T) {
 	roleARN := "arn:aws:iam::123456789012:role/db"
 
@@ -197,22 +211,21 @@ func TestPostgreSQLResourceValidateConfig(t *testing.T) {
 			},
 		},
 		{
-			name:  "AWS IAM auth with TLS NONE - invalid TLS mode",
+			// the TLS mode is ignored when no entry uses a password
+			name:  "AWS IAM auth with TLS NONE - valid",
 			auths: func(t *testing.T) types.Set { return authsSet(t, awsIAMAuth("rds", nil)) },
 			upstream: func(t *testing.T) types.Object {
 				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeNone))
 			},
-			expected: []string{"Invalid upstream TLS mode"},
 		},
 		{
-			name: "GCP IAM auth with TLS INSECURE - invalid TLS mode",
+			name: "password and GCP IAM auths with TLS INSECURE - valid",
 			auths: func(t *testing.T) types.Set {
 				return authsSet(t, passwordAuth("viewer"), gcpIAMAuth(testGCPServiceAccount))
 			},
 			upstream: func(t *testing.T) types.Object {
 				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeInsecure))
 			},
-			expected: []string{"Invalid upstream TLS mode"},
 		},
 		{
 			name:  "password and AWS IAM share a user - duplicate",
@@ -302,24 +315,23 @@ func TestPostgreSQLResourceValidateConfig(t *testing.T) {
 			expected: []string{"Duplicate database user", "Duplicate database user"},
 		},
 		{
-			name: "password and AWS IAM auths with TLS NONE - invalid TLS mode",
+			name: "password and AWS IAM auths with TLS NONE - valid",
 			auths: func(t *testing.T) types.Set {
 				return authsSet(t, passwordAuth("viewer"), passwordAuth("editor"), awsIAMAuth("rds", nil))
 			},
 			upstream: func(t *testing.T) types.Object {
 				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeNone))
 			},
-			expected: []string{"Invalid upstream TLS mode"},
 		},
 		{
-			name: "duplicate user and IAM auth over unverified TLS - both reported",
+			name: "duplicate user and IAM auth over unverified TLS - duplicate",
 			auths: func(t *testing.T) types.Set {
 				return authsSet(t, passwordAuth("viewer"), gcpIAMAuth(testGCPServiceAccount), awsIAMAuth("viewer", nil))
 			},
 			upstream: func(t *testing.T) types.Object {
 				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeInsecure))
 			},
-			expected: []string{"Duplicate database user", "Invalid upstream TLS mode"},
+			expected: []string{"Duplicate database user"},
 		},
 		{
 			name: "invalid entry next to valid ones - the others are still checked",
@@ -339,7 +351,7 @@ func TestPostgreSQLResourceValidateConfig(t *testing.T) {
 			upstream: func(t *testing.T) types.Object {
 				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeNone))
 			},
-			expected: []string{"Invalid auths entry", "Invalid upstream TLS mode"},
+			expected: []string{"Invalid auths entry"},
 		},
 		{
 			name: "entry with no method - invalid entry",

@@ -159,7 +159,7 @@ Optional:
 Required:
 
 - `impersonate_service_account` (String) The email of the GCP service account to impersonate before connecting. It must end in `.gserviceaccount.com`.
-- `instance_id` (String) The ID of the GCP database instance.
+- `instance_id` (String) The ID of the GCP database instance. It must be 1 to 98 alphanumeric characters or hyphens.
 
 Optional:
 
@@ -228,4 +228,4 @@ Optional:
 Optional:
 
 - `port` (Number) The port number. Must be between 1 and 65535 inclusive. Defaults to `5432`.
-- `tls_mode` (String) How the Gateway verifies TLS on the upstream connection. One of "VERIFY_FULL", "VERIFY_CA", "INSECURE" or "NONE". Defaults to "VERIFY_FULL". Must be "VERIFY_FULL" or "VERIFY_CA" when any of the auths uses `aws_iam` or `gcp_iam`.
+- `tls_mode` (String) How the Gateway verifies TLS on the upstream connection. One of "VERIFY_FULL", "VERIFY_CA", "INSECURE" or "NONE". Defaults to "VERIFY_FULL". It applies to `password` auths and is ignored when every auth uses `aws_iam` or `gcp_iam`.

@@ -44,12 +44,6 @@ type PostgreSQLAuth struct {
 	GCPIAM   *PostgreSQLGCPIAMAuth
 }
 
-// IsIAM reports whether the auth signs in with a cloud IAM token, which the
-// API only accepts over a verified TLS upstream connection.
-func (a PostgreSQLAuth) IsIAM() bool {
-	return a.AWSIAM != nil || a.GCPIAM != nil
-}
-
 // DatabaseUser returns the database user the Gateway connects as. A GCP IAM
 // user is the service account email without the `.gserviceaccount.com` suffix.
 func (a PostgreSQLAuth) DatabaseUser() string {
