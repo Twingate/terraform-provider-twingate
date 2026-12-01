@@ -29,6 +29,7 @@ var (
 	ErrInvalidResourceAccessImportID = errors.New("expected import ID in the format <resource_id>" + resourceAccessIDSeparator + "<group_id>")
 	ErrResourceAccessNotFound        = errors.New("group does not have access to the resource")
 	ErrResourceAccessNotGroupID      = errors.New("group_id must be the ID of a Group")
+	ErrResourceAccessAlreadyExists   = errors.New("the Group already has access to the Resource")
 )
 
 var _ resource.Resource = &resourceAccess{}
@@ -151,7 +152,48 @@ func (r *resourceAccess) Create(ctx context.Context, req resource.CreateRequest,
 
 	plan.ID = types.StringValue(plan.ResourceID.ValueString() + resourceAccessIDSeparator + plan.GroupID.ValueString())
 
+	if err := validateGroupID(plan.GroupID.ValueString()); err != nil {
+		addErr(&resp.Diagnostics, err, operationCreate, TwingateResourceAccess)
+
+		return
+	}
+
+	if r.accessAlreadyExists(ctx, &plan, &resp.Diagnostics) {
+		return
+	}
+
 	r.upsert(ctx, &plan, &resp.State, &resp.Diagnostics, operationCreate)
+}
+
+// accessAlreadyExists reports whether the Group can already reach the Resource, by
+// an access_group block on the twingate_resource, another twingate_resource_access,
+// or a grant made outside Terraform. The underlying mutation is idempotent, so
+// without this check Create would silently adopt that access, overwrite its policies
+// with this configuration's, and revoke it on destroy. The check is advisory: it
+// cannot close the window between this read and the mutation that follows.
+func (r *resourceAccess) accessAlreadyExists(ctx context.Context, plan *resourceAccessModel, diagnostics *diag.Diagnostics) bool {
+	res, err := r.client.ReadResourceFromAPI(ctx, plan.ResourceID.ValueString())
+	if err != nil {
+		if errors.Is(err, client.ErrGraphqlResultIsEmpty) {
+			return false
+		}
+
+		addErr(diagnostics, err, operationCreate, TwingateResourceAccess)
+
+		return true
+	}
+
+	if findAccessGroup(res.GroupsAccess, plan.GroupID.ValueString()) == nil {
+		return false
+	}
+
+	diagnostics.AddError(
+		"failed to create "+TwingateResourceAccess,
+		fmt.Sprintf("%s. Import it instead:\n\n  terraform import <address> %q",
+			ErrResourceAccessAlreadyExists, plan.ID.ValueString()),
+	)
+
+	return true
 }
 
 func (r *resourceAccess) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -207,14 +249,27 @@ func (r *resourceAccess) upsert(ctx context.Context, plan *resourceAccessModel, 
 		return
 	}
 
-	res, err := r.client.ReadResource(ctx, plan.ResourceID.ValueString())
+	// Read our own write back, bypassing the cache: a sibling grant on the same
+	// Resource can otherwise leave a pre-mutation snapshot cached, and this read
+	// would then miss the group and fail an apply that in fact succeeded.
+	res, err := r.client.ReadResourceFromAPI(ctx, plan.ResourceID.ValueString())
 
 	r.helper(ctx, res, plan, respState, diagnostics, err, operation)
 }
 
+// validateGroupID rejects anything that is not a Group ID before any request is
+// made, so a malformed configuration costs no API calls.
+func validateGroupID(groupID string) error {
+	if name, err := globalIDType(groupID); err != nil || name != "Group" {
+		return ErrResourceAccessNotGroupID
+	}
+
+	return nil
+}
+
 func convertResourceAccessInput(plan *resourceAccessModel) ([]client.AccessInput, error) {
-	if name, err := globalIDType(plan.GroupID.ValueString()); err != nil || name != "Group" {
-		return nil, ErrResourceAccessNotGroupID
+	if err := validateGroupID(plan.GroupID.ValueString()); err != nil {
+		return nil, err
 	}
 
 	accessPolicy, err := getAccessPolicyAttribute(plan.AccessPolicy)

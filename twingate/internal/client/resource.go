@@ -219,14 +219,22 @@ func (client *Client) CreateResource(ctx context.Context, input *model.Resource)
 }
 
 func (client *Client) ReadResource(ctx context.Context, resourceID string) (*model.Resource, error) {
+	if res, ok := getResource[*model.Resource](resourceID); ok {
+		return res, nil
+	}
+
+	return client.ReadResourceFromAPI(ctx, resourceID)
+}
+
+// ReadResourceFromAPI reads a Resource without consulting the cache. Callers that
+// have just mutated the Resource use it to read their own write back: a sibling
+// read issued before the mutation can land afterwards and repopulate the cache
+// with a pre-mutation snapshot, which a cached read would then serve.
+func (client *Client) ReadResourceFromAPI(ctx context.Context, resourceID string) (*model.Resource, error) {
 	opr := resourceResource.read()
 
 	if resourceID == "" {
 		return nil, opr.apiError(ErrGraphqlIDIsEmpty)
-	}
-
-	if res, ok := getResource[*model.Resource](resourceID); ok {
-		return res, nil
 	}
 
 	variables := newVars(
@@ -561,6 +569,10 @@ func (client *Client) RemoveResourceAccess(ctx context.Context, resourceID strin
 
 	response := query.RemoveResourceAccess{}
 
+	// Invalidate again after the mutation: a read issued before the one above can
+	// land in between and cache a snapshot that predates this change.
+	defer invalidateResource[*model.Resource](resourceID)
+
 	return client.mutate(ctx, &response, variables, opr, attr{id: resourceID})
 }
 
@@ -590,6 +602,10 @@ func (client *Client) AddResourceAccess(ctx context.Context, resourceID string, 
 	)
 
 	response := query.AddResourceAccess{}
+
+	// Invalidate again after the mutation: a read issued before the one above can
+	// land in between and cache a snapshot that predates this change.
+	defer invalidateResource[*model.Resource](resourceID)
 
 	return client.mutate(ctx, &response, variables, opr, attr{id: resourceID})
 }

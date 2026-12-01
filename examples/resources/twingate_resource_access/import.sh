@@ -1,0 +1,1 @@
+terraform import twingate_resource_access.aws "UmVzb3VyY2U6MzQwNDQ3:R3JvdXA6MzQ4OTE="

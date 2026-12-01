@@ -43,7 +43,16 @@ func newMockedClient(t *testing.T, responseBody string) (*client.Client, *string
 	return apiClient, &requestBody
 }
 
-func newRoutedMockedClient(t *testing.T, defaultResponse string, routes map[string]string) (*client.Client, *[]string) {
+// mockRoute matches a request body containing operation and answers with response.
+type mockRoute struct {
+	operation string
+	response  string
+}
+
+// newRoutedMockedClient answers each request with the first matching route, or with
+// defaultResponse when none match. Routes are ordered rather than a map so that a
+// body matching more than one of them always picks the same response.
+func newRoutedMockedClient(t *testing.T, defaultResponse string, routes []mockRoute) (*client.Client, *[]string) {
 	t.Helper()
 
 	var requests []string
@@ -51,9 +60,9 @@ func newRoutedMockedClient(t *testing.T, defaultResponse string, routes map[stri
 	apiClient := newHTTPMockedClient(t, func(body string) string {
 		requests = append(requests, body)
 
-		for operation, response := range routes {
-			if strings.Contains(body, operation) {
-				return response
+		for _, route := range routes {
+			if strings.Contains(body, route.operation) {
+				return route.response
 			}
 		}
 

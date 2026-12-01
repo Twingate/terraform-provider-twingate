@@ -20,9 +20,9 @@ const (
 	testResourceAccessID        = testResourceID + resourceAccessIDSeparator + testGroupID
 )
 
-var resourceAccessMutationResponses = map[string]string{
-	"resourceAccessAdd":    `{"data":{"resourceAccessAdd":{"ok":true,"error":null}}}`,
-	"resourceAccessRemove": `{"data":{"resourceAccessRemove":{"ok":true,"error":null}}}`,
+var resourceAccessMutationResponses = []mockRoute{
+	{"resourceAccessAdd", `{"data":{"resourceAccessAdd":{"ok":true,"error":null}}}`},
+	{"resourceAccessRemove", `{"data":{"resourceAccessRemove":{"ok":true,"error":null}}}`},
 }
 
 func newMockedResourceAccess(t *testing.T, readResponse string) (*resourceAccess, *[]string) {
@@ -31,6 +31,37 @@ func newMockedResourceAccess(t *testing.T, readResponse string) (*resourceAccess
 	apiClient, requests := newRoutedMockedClient(t, readResponse, resourceAccessMutationResponses)
 
 	return &resourceAccess{client: apiClient}, requests
+}
+
+// newMockedResourceAccessForCreate answers the pre-create existence check with
+// beforeWrite and every later read with afterWrite, so a create can be exercised
+// without the existence check seeing the access the create is about to make.
+func newMockedResourceAccessForCreate(t *testing.T, beforeWrite, afterWrite string) (*resourceAccess, *[]string) {
+	t.Helper()
+
+	var (
+		requests []string
+		reads    int
+	)
+
+	apiClient := newHTTPMockedClient(t, func(body string) string {
+		requests = append(requests, body)
+
+		for _, route := range resourceAccessMutationResponses {
+			if strings.Contains(body, route.operation) {
+				return route.response
+			}
+		}
+
+		reads++
+		if reads == 1 {
+			return beforeWrite
+		}
+
+		return afterWrite
+	})
+
+	return &resourceAccess{client: apiClient}, &requests
 }
 
 func accessReadResponse(edges ...string) string {
@@ -134,10 +165,10 @@ func TestResourceAccessCreate(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			res, requests := newMockedResourceAccess(t, accessReadResponse(
-				c.apiEdge,
-				groupEdge(testOtherGroupID, testDefaultSecurityPolicyID, ""),
-			))
+			res, requests := newMockedResourceAccessForCreate(t,
+				accessReadResponse(groupEdge(testOtherGroupID, testDefaultSecurityPolicyID, "")),
+				accessReadResponse(c.apiEdge, groupEdge(testOtherGroupID, testDefaultSecurityPolicyID, "")),
+			)
 
 			resp := &resource.CreateResponse{State: nullStateOf(t, res)}
 			res.Create(t.Context(), resource.CreateRequest{Plan: planOf(t, res, c.plan)}, resp)
@@ -148,7 +179,7 @@ func TestResourceAccessCreate(t *testing.T) {
 				"securityPolicyId": c.expectedSecurityPolicyID,
 				"approvalMode":     c.expectedApprovalMode,
 				"accessPolicy":     c.expectedAccessPolicy,
-			}, accessInput(t, (*requests)[0]))
+			}, accessInput(t, (*requests)[1]))
 
 			var state resourceAccessModel
 
@@ -204,7 +235,27 @@ func TestResourceAccessCreateFailsWhenGroupMissingAfterWrite(t *testing.T) {
 
 	require.True(t, resp.Diagnostics.HasError())
 	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), ErrResourceAccessNotFound.Error())
-	assert.Len(t, *requests, 2)
+	assert.Len(t, *requests, 3)
+}
+
+func TestResourceAccessCreateRejectsExistingAccess(t *testing.T) {
+	// the Group can already reach the Resource via an access_group block, another
+	// twingate_resource_access, or a grant made outside Terraform; adopting it
+	// would overwrite its policies here and revoke it on destroy
+	res, requests := newMockedResourceAccess(t, accessReadResponse(
+		groupEdge(testGroupID, testDefaultSecurityPolicyID, ""),
+	))
+
+	resp := &resource.CreateResponse{State: nullStateOf(t, res)}
+	res.Create(t.Context(), resource.CreateRequest{
+		Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
+	}, resp)
+
+	require.True(t, resp.Diagnostics.HasError())
+	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), ErrResourceAccessAlreadyExists.Error())
+	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), testResourceAccessID)
+	// nothing was written: the existence check is the only request
+	assert.Len(t, *requests, 1)
 }
 
 func TestResourceAccessUpdate(t *testing.T) {

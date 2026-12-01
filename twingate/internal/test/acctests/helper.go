@@ -561,7 +561,18 @@ func CheckTwingateResourceAccessDestroy(s *terraform.State) error {
 			continue
 		}
 
-		res, _ := providerClient.ReadResource(context.Background(), resourceState.Primary.Attributes[attr.ResourceID])
+		// Read past the cache: this has to observe the revoke that just happened,
+		// not a snapshot taken before it.
+		res, err := providerClient.ReadResourceFromAPI(context.Background(), resourceState.Primary.Attributes[attr.ResourceID])
+		if err != nil {
+			if errors.Is(err, client.ErrGraphqlResultIsEmpty) {
+				// the Resource itself is gone, so the access went with it
+				continue
+			}
+
+			return fmt.Errorf("failed to read resource %s: %w", resourceState.Primary.Attributes[attr.ResourceID], err)
+		}
+
 		if res == nil {
 			continue
 		}
