@@ -54,7 +54,7 @@ type PostgreSQLAuth struct {
 }
 
 const (
-	postgreSQLPasswordAuthType = "PostgreSQLPasswordAuth" //nolint:gosec // GraphQL type name, not a credential
+	postgreSQLPasswordAuthType = "PostgreSQLPasswordAuth" // #nosec G101 -- GraphQL type name, not a credential
 	postgreSQLAWSIAMAuthType   = "PostgreSQLAWSIAMAuth"
 	postgreSQLGCPIAMAuthType   = "PostgreSQLGCPIAMAuth"
 )
