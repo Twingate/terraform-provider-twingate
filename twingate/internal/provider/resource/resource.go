@@ -53,6 +53,7 @@ var (
 	ErrBypassRoutingWithWildcardAddress   = errors.New("Bypass Resources cannot have a wildcard address")
 	ErrBypassRoutingWithSecurityPolicy    = errors.New("Bypass Resources cannot have a security policy")
 	ErrBypassRoutingWithPortRestriction   = errors.New("Bypass Resources cannot have port restrictions")
+	ErrAuthoritativeAccessConflict        = errors.New("is_authoritative is true, so access_group must list every Group with access to the Resource, but some Groups have access and are not listed")
 )
 
 // Ensure the implementation satisfies the desired interfaces.
@@ -63,8 +64,9 @@ func NewResourceResource() resource.Resource {
 }
 
 type twingateResource struct {
-	client      *client.Client
-	defaultTags map[string]string
+	client         *client.Client
+	defaultTags    map[string]string
+	accessRegistry *providerdata.AccessRegistry
 }
 
 type resourceModel struct {
@@ -103,6 +105,7 @@ func (r *twingateResource) Configure(_ context.Context, req resource.ConfigureRe
 
 	r.client = providerData.Client
 	r.defaultTags = providerData.DefaultTags
+	r.accessRegistry = providerData.AccessRegistry
 }
 
 func (r *twingateResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -112,6 +115,41 @@ func (r *twingateResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 	// the API default values (mode=MANUAL, approval_mode=MANUAL, no duration).
 	// ModifyPlan runs after all attribute-level plan modifiers, so this override is final.
 	suppressAccessPolicyDefaultDrift(ctx, req, resp)
+
+	r.declareInlineAccess(ctx, req, resp)
+}
+
+// declareInlineAccess records every Group this Resource grants through an access_group
+// block, so a twingate_resource_access planned afterwards can warn about granting the
+// same Group twice. Planning this Resource always precedes planning any grant that
+// references its id, so the record is in place by the time the grant is planned.
+func (r *twingateResource) declareInlineAccess(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	// Nothing to declare when the Resource is being destroyed.
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var resourceID types.String
+
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.ID), &resourceID)...)
+
+	// On create the id is still unknown, so no grant can reference it yet.
+	if resourceID.IsNull() || resourceID.IsUnknown() {
+		return
+	}
+
+	var groupAccess types.Set
+
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.AccessGroup), &groupAccess)...)
+
+	accessGroups, err := getGroupAccessAttribute(groupAccess)
+	if err != nil {
+		return
+	}
+
+	for _, access := range accessGroups {
+		r.accessRegistry.DeclareInline(resourceID.ValueString(), access.GroupID)
+	}
 }
 
 // suppressAccessPolicyDefaultDrift prevents spurious drift after import: Twingate always
@@ -1196,6 +1234,14 @@ func (r *twingateResource) helper(ctx context.Context, resource *model.Resource,
 		resource.ServiceAccounts = filteredServiceAccess
 	}
 
+	if resource.IsAuthoritative && operation != operationRead {
+		if err := checkAuthoritativeAccessConflict(reference, resource); err != nil {
+			addErr(diagnostics, err, operation, TwingateResource)
+
+			return
+		}
+	}
+
 	setState(ctx, state, reference, resource, diagnostics)
 
 	if diagnostics.HasError() {
@@ -1204,6 +1250,41 @@ func (r *twingateResource) helper(ctx context.Context, resource *model.Resource,
 
 	// Set refreshed state
 	diagnostics.Append(respState.Set(ctx, state)...)
+}
+
+// checkAuthoritativeAccessConflict reports Groups the API returned that the
+// configuration does not list. With is_authoritative = true the access_group blocks
+// are the whole access list, so an extra Group means something else granted it: a
+// twingate_resource_access resource pointing at this Resource, or a change made
+// outside Terraform. Writing it into state would make the new state disagree with the
+// plan, which the framework reports as "Provider produced inconsistent result after
+// apply" and blames on the provider, so fail here with the actual cause instead.
+func checkAuthoritativeAccessConflict(reference *resourceModel, resource *model.Resource) error {
+	configured, err := getGroupAccessAttribute(reference.GroupAccess)
+	if err != nil {
+		return fmt.Errorf("failed to parse access_group: %w", err)
+	}
+
+	listed := make(map[string]bool, len(configured))
+
+	for _, access := range configured {
+		listed[access.GroupID] = true
+	}
+
+	var unlisted []string
+
+	for _, access := range resource.GroupsAccess {
+		if !listed[access.GroupID] {
+			unlisted = append(unlisted, access.GroupID)
+		}
+	}
+
+	if len(unlisted) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w. Resource %q (%s) does not list these Groups: %s. If a twingate_resource_access resource grants them, set is_authoritative = false on this Resource",
+		ErrAuthoritativeAccessConflict, resource.Name, resource.ID, strings.Join(unlisted, ", "))
 }
 
 func setState(ctx context.Context, state, reference *resourceModel, resource *model.Resource, diagnostics *diag.Diagnostics) {

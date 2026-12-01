@@ -3,6 +3,7 @@ package resource
 import (
 	"testing"
 
+	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,6 +72,68 @@ func TestConvertResourceTags(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, c.expected, converted.Tags)
+		})
+	}
+}
+
+func TestCheckAuthoritativeAccessConflict(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	cases := []struct {
+		name       string
+		configured types.Set
+		apiGroups  []model.AccessGroup
+		unlisted   []string
+	}{
+		{
+			name:       "every API group is configured",
+			configured: makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, "group-1", types.StringNull())),
+			apiGroups:  []model.AccessGroup{{GroupID: "group-1"}},
+		},
+		{
+			name:       "no access configured and none returned",
+			configured: makeObjectsSetNull(ctx, accessGroupAttributeTypes()),
+		},
+		{
+			name:       "a group granted elsewhere",
+			configured: makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, "group-1", types.StringNull())),
+			apiGroups:  []model.AccessGroup{{GroupID: "group-1"}, {GroupID: "group-2"}},
+			unlisted:   []string{"group-2"},
+		},
+		{
+			name:       "every group granted elsewhere",
+			configured: makeObjectsSetNull(ctx, accessGroupAttributeTypes()),
+			apiGroups:  []model.AccessGroup{{GroupID: "group-2"}, {GroupID: "group-3"}},
+			unlisted:   []string{"group-2", "group-3"},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := checkAuthoritativeAccessConflict(
+				&resourceModel{GroupAccess: c.configured},
+				&model.Resource{ID: testResourceID, Name: testResourceName, GroupsAccess: c.apiGroups},
+			)
+
+			if len(c.unlisted) == 0 {
+				assert.NoError(t, err)
+
+				return
+			}
+
+			assert.ErrorIs(t, err, ErrAuthoritativeAccessConflict)
+
+			for _, groupID := range c.unlisted {
+				assert.Contains(t, err.Error(), groupID)
+			}
+
+			assert.Contains(t, err.Error(), "set is_authoritative = false")
+			assert.Contains(t, err.Error(), testResourceName)
+			assert.Contains(t, err.Error(), testResourceID)
 		})
 	}
 }

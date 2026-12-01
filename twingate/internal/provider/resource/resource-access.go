@@ -30,16 +30,21 @@ var (
 	ErrResourceAccessNotFound        = errors.New("group does not have access to the resource")
 	ErrResourceAccessNotGroupID      = errors.New("group_id must be the ID of a Group")
 	ErrResourceAccessAlreadyExists   = errors.New("the Group already has access to the Resource")
+	ErrResourceAccessDuplicateGrant  = errors.New("more than one twingate_resource_access grants this Group access to this Resource. Grant it in one place only")
 )
 
-var _ resource.Resource = &resourceAccess{}
+var (
+	_ resource.Resource               = &resourceAccess{}
+	_ resource.ResourceWithModifyPlan = &resourceAccess{}
+)
 
 func NewResourceAccessResource() resource.Resource {
 	return &resourceAccess{}
 }
 
 type resourceAccess struct {
-	client *client.Client
+	client         *client.Client
+	accessRegistry *providerdata.AccessRegistry
 }
 
 type resourceAccessModel struct {
@@ -65,6 +70,47 @@ func (r *resourceAccess) Configure(_ context.Context, req resource.ConfigureRequ
 	}
 
 	r.client = providerData.Client
+	r.accessRegistry = providerData.AccessRegistry
+}
+
+// ModifyPlan fails when the Resource already grants this Group inline. Both grants
+// write the same access, so whichever applies last wins and destroying either one
+// revokes access the other still believes it owns.
+//
+// The check never reports a conflict that is not real: it fires only when the same
+// pair is present on both sides of the same plan, and removing either side drops the
+// pair from the plan. It can, however, miss one. Detection needs the Resource to be
+// planned in the same run, which does not happen when the grant's resource_id comes
+// from a data source, a variable or another module's output rather than from a
+// twingate_resource in this configuration.
+func (r *resourceAccess) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	// Nothing to check when the grant is being destroyed.
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var plan resourceAccessModel
+
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if plan.ResourceID.IsUnknown() || plan.GroupID.IsUnknown() {
+		return
+	}
+
+	if !r.accessRegistry.DeclaredInline(plan.ResourceID.ValueString(), plan.GroupID.ValueString()) {
+		return
+	}
+
+	resp.Diagnostics.AddAttributeError(
+		path.Root(attr.GroupID),
+		"Group is granted access twice",
+		fmt.Sprintf("Group %s is granted access to Resource %s both by this twingate_resource_access and by an access_group block on the twingate_resource itself. Grant it in one place only: either remove that access_group block, or remove this resource.",
+			plan.GroupID.ValueString(), plan.ResourceID.ValueString()),
+	)
 }
 
 func (r *resourceAccess) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
@@ -154,6 +200,16 @@ func (r *resourceAccess) Create(ctx context.Context, req resource.CreateRequest,
 
 	if err := validateGroupID(plan.GroupID.ValueString()); err != nil {
 		addErr(&resp.Diagnostics, err, operationCreate, TwingateResourceAccess)
+
+		return
+	}
+
+	// Claim before reading. Grants have no dependency on one another, so Terraform
+	// applies them in parallel; without the claim two grants for the same pair can
+	// both read the API before either writes, both see no access, and both succeed.
+	if !r.accessRegistry.Claim(plan.ResourceID.ValueString(), plan.GroupID.ValueString()) {
+		addErr(&resp.Diagnostics, fmt.Errorf("%w: %s", ErrResourceAccessDuplicateGrant, plan.ID.ValueString()),
+			operationCreate, TwingateResourceAccess)
 
 		return
 	}

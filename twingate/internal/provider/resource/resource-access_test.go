@@ -504,3 +504,105 @@ func TestResourceAccessCreateReportsFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestResourceAccessModifyPlanRejectsInlineDuplicate(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		declare     [2]string
+		expectError bool
+	}{
+		{
+			name:        "the Resource grants the same Group inline",
+			declare:     [2]string{testResourceID, testGroupID},
+			expectError: true,
+		},
+		{
+			name:    "the Resource grants a different Group inline",
+			declare: [2]string{testResourceID, "R3JvdXA6OTk="},
+		},
+		{
+			name:    "the same Group is granted inline on a different Resource",
+			declare: [2]string{"other-resource", testGroupID},
+		},
+		{
+			name: "no inline grants at all",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			registry := providerdata.NewAccessRegistry()
+			registry.DeclareInline(c.declare[0], c.declare[1])
+
+			res := &resourceAccess{accessRegistry: registry}
+
+			resp := &resource.ModifyPlanResponse{}
+			res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{
+				Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
+			}, resp)
+
+			if !c.expectError {
+				assert.Empty(t, resp.Diagnostics, resp.Diagnostics)
+
+				return
+			}
+
+			require.Len(t, resp.Diagnostics.Errors(), 1)
+			failure := resp.Diagnostics.Errors()[0]
+			assert.Equal(t, "Group is granted access twice", failure.Summary())
+			assert.Contains(t, failure.Detail(), testGroupID)
+			assert.Contains(t, failure.Detail(), testResourceID)
+			assert.Contains(t, failure.Detail(), "Grant it in one place only")
+		})
+	}
+}
+
+func TestInlineAccessRegistryIgnoresEmptyIDs(t *testing.T) {
+	t.Parallel()
+
+	registry := providerdata.NewAccessRegistry()
+	registry.DeclareInline("", testGroupID)
+	registry.DeclareInline(testResourceID, "")
+
+	assert.False(t, registry.DeclaredInline("", testGroupID))
+	assert.False(t, registry.DeclaredInline(testResourceID, ""))
+	assert.False(t, registry.DeclaredInline(testResourceID, testGroupID))
+}
+
+func TestResourceAccessCreateRejectsDuplicateGrant(t *testing.T) {
+	t.Parallel()
+
+	// the first grant claims the pair; a second one for the same pair must fail
+	// before it reaches the API, however the two are interleaved
+	registry := providerdata.NewAccessRegistry()
+	require.True(t, registry.Claim(testResourceID, testGroupID))
+
+	res, requests := newMockedResourceAccess(t, accessReadResponse())
+	res.accessRegistry = registry
+
+	resp := &resource.CreateResponse{State: nullStateOf(t, res)}
+	res.Create(t.Context(), resource.CreateRequest{
+		Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
+	}, resp)
+
+	require.True(t, resp.Diagnostics.HasError())
+	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), ErrResourceAccessDuplicateGrant.Error())
+	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), testResourceAccessID)
+	// the claim is checked before any request, so nothing was read or written
+	assert.Empty(t, *requests)
+}
+
+func TestAccessRegistryClaimIsExclusive(t *testing.T) {
+	t.Parallel()
+
+	registry := providerdata.NewAccessRegistry()
+
+	assert.True(t, registry.Claim(testResourceID, testGroupID))
+	assert.False(t, registry.Claim(testResourceID, testGroupID), "the same pair must not be claimed twice")
+	assert.True(t, registry.Claim(testResourceID, "R3JvdXA6OTk="), "a different Group is a different claim")
+	assert.True(t, registry.Claim("other-resource", testGroupID), "a different Resource is a different claim")
+}
