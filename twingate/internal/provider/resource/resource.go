@@ -77,6 +77,7 @@ func (r *twingateResource) Metadata(_ context.Context, req resource.MetadataRequ
 
 func (r *twingateResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	r.baseResource.Configure(ctx, req, resp)
+
 	if req.ProviderData == nil {
 		return
 	}
