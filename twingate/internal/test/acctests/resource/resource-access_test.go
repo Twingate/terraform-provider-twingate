@@ -3,6 +3,7 @@ package resource
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
@@ -249,4 +250,122 @@ func resourceAccessWithResource(terraformName, remoteNetworkName, resourceName, 
 	  group_id    = twingate_group.%[1]s.id
 	}
 	`, terraformName)
+}
+
+// sshResourceGrant holds the configuration of a twingate_ssh_resource with a
+// twingate_resource_access granting a Group on it.
+type sshResourceGrant struct {
+	theAccess   string
+	theResource string
+	config      string
+}
+
+// newSSHResourceGrant renders the grant next to an SSH resource that takes the given
+// extra arguments. "GROUP" in them stands for the reference to the Group's id.
+func newSSHResourceGrant(t *testing.T, resourceExtra string) sshResourceGrant {
+	t.Helper()
+
+	remoteNetworkTFName := test.TerraformRandName("test_rn")
+	gatewayTFName := test.TerraformRandName("test_gw")
+	sshResTFName := test.TerraformRandName("test_ssh_res")
+	groupTFName := test.TerraformRandName("test_group")
+	accessTFName := test.TerraformRandName("test_access")
+
+	resourceExtra = strings.ReplaceAll(resourceExtra, "GROUP", "twingate_group."+groupTFName+".id")
+
+	config := sshResourcePrerequisites(test.RandomName(), remoteNetworkTFName, test.TerraformRandName("test_x509"), acctests.GenerateCACertPEM(t),
+		test.TerraformRandName("test_ssh_ca"), acctests.GenerateSSHPublicKey(t), gatewayTFName, "10.0.1.5:8080") +
+		fmt.Sprintf(`
+	resource "twingate_group" "%[1]s" {
+	  name = "%[2]s"
+	}
+
+	resource "twingate_ssh_resource" "%[3]s" {
+	  name              = "%[4]s"
+	  address           = "10.0.1.5"
+	  gateway_id        = twingate_gateway.%[5]s.id
+	  remote_network_id = twingate_remote_network.%[6]s.id
+	  %[8]s
+	}
+
+	resource "twingate_resource_access" "%[7]s" {
+	  resource_id = twingate_ssh_resource.%[3]s.id
+	  group_id    = twingate_group.%[1]s.id
+	}
+	`, groupTFName, test.RandomGroupName(), sshResTFName, test.RandomName(), gatewayTFName, remoteNetworkTFName, accessTFName, resourceExtra)
+
+	return sshResourceGrant{
+		theAccess:   acctests.TerraformResourceAccess(accessTFName),
+		theResource: acctests.TerraformSSHResource(sshResTFName),
+		config:      config,
+	}
+}
+
+// A grant on a PAM resource: the Group is assigned through twingate_resource_access
+// rather than through an access_group block on the twingate_ssh_resource.
+func TestAccTwingateResourceAccessOnSSHResource(t *testing.T) {
+	t.Parallel()
+
+	grant := newSSHResourceGrant(t, `is_authoritative = false`)
+
+	sdk.Test(t, sdk.TestCase{
+		ProtoV6ProviderFactories: acctests.ProviderFactories,
+		PreCheck:                 func() { acctests.PreCheck(t) },
+		TerraformVersionChecks:   acctests.VersionCheckForWriteOnlyAttributes(),
+		CheckDestroy:             acctests.CheckTwingateSSHResourceDestroy,
+		Steps: []sdk.TestStep{
+			{
+				Config: grant.config,
+				Check: acctests.ComposeTestCheckFunc(
+					acctests.CheckTwingateResourceExists(grant.theResource),
+					sdk.TestCheckResourceAttrSet(grant.theAccess, attr.ID),
+				),
+			},
+		},
+	})
+}
+
+// The PAM resources share the access registry with twingate_resource, so a grant on
+// one of them is refused for the same reasons.
+func TestAccTwingateResourceAccessOnSSHResourceRejectsConflicts(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		resourceExtra string
+		expectError   string
+	}{
+		{
+			name:          "authoritative resource",
+			resourceExtra: `is_authoritative = true`,
+			expectError:   `Resource is authoritative`,
+		},
+		{
+			name: "group also granted inline",
+			resourceExtra: `is_authoritative = false
+	  access_group {
+	    group_id = GROUP
+	  }`,
+			expectError: `Group is granted access twice`,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			sdk.Test(t, sdk.TestCase{
+				ProtoV6ProviderFactories: acctests.ProviderFactories,
+				PreCheck:                 func() { acctests.PreCheck(t) },
+				TerraformVersionChecks:   acctests.VersionCheckForWriteOnlyAttributes(),
+				CheckDestroy:             acctests.CheckTwingateSSHResourceDestroy,
+				Steps: []sdk.TestStep{
+					{
+						Config:      newSSHResourceGrant(t, c.resourceExtra).config,
+						ExpectError: regexp.MustCompile(c.expectError),
+					},
+				},
+			})
+		})
+	}
 }
