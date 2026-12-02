@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -433,6 +434,73 @@ func TestResourceAccessImportState(t *testing.T) {
 
 			readStateInto(t, resp.State, &state)
 			assert.Equal(t, c.expectedState, state)
+		})
+	}
+}
+
+func TestResourceAccessMetadata(t *testing.T) {
+	t.Parallel()
+
+	res := NewResourceAccessResource()
+
+	metadataResp := &resource.MetadataResponse{}
+	res.Metadata(t.Context(), resource.MetadataRequest{}, metadataResp)
+	assert.Equal(t, TwingateResourceAccess, metadataResp.TypeName)
+
+	accessResource, ok := res.(*resourceAccess)
+	require.True(t, ok)
+
+	// no provider data yet: Configure must leave the resource untouched rather than panic
+	accessResource.Configure(t.Context(), resource.ConfigureRequest{}, &resource.ConfigureResponse{})
+	assert.Nil(t, accessResource.client)
+
+	// provider data of an unexpected type is ignored for the same reason
+	accessResource.Configure(t.Context(), resource.ConfigureRequest{ProviderData: "not provider data"}, &resource.ConfigureResponse{})
+	assert.Nil(t, accessResource.client)
+
+	apiClient, _ := newMockedClient(t, accessReadResponse())
+	accessResource.Configure(t.Context(), resource.ConfigureRequest{
+		ProviderData: &providerdata.ProviderData{Client: apiClient},
+	}, &resource.ConfigureResponse{})
+	assert.Same(t, apiClient, accessResource.client)
+}
+
+func TestResourceAccessCreateReportsFailures(t *testing.T) {
+	t.Parallel()
+
+	const apiFailure = `{"errors":[{"message":"internal server error"}]}`
+
+	cases := []struct {
+		name            string
+		defaultResponse string
+		routes          []mockRoute
+	}{
+		{
+			// the existence check cannot tell whether access exists, so it must not guess
+			name:            "the existence check fails",
+			defaultResponse: apiFailure,
+		},
+		{
+			name:            "the grant itself fails",
+			defaultResponse: accessReadResponse(),
+			routes:          []mockRoute{{operation: "resourceAccessAdd", response: apiFailure}},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			apiClient, _ := newRoutedMockedClient(t, c.defaultResponse, c.routes)
+			res := &resourceAccess{client: apiClient}
+
+			resp := &resource.CreateResponse{State: nullStateOf(t, res)}
+			res.Create(t.Context(), resource.CreateRequest{
+				Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
+			}, resp)
+
+			require.True(t, resp.Diagnostics.HasError())
+			assert.True(t, resp.State.Raw.IsNull(), "nothing was granted, so nothing may be recorded")
 		})
 	}
 }
