@@ -132,17 +132,17 @@ func (r *resourceAccessResource) ModifyPlan(ctx context.Context, req resource.Mo
 
 func (r *resourceAccessResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Grants a Group access to a Twingate Resource. Only `twingate_resource` is supported. The Resource should set `is_authoritative = false` and must not also declare the same Group in its own `access_group` block.",
+		Description: "Grants a Group access to a Twingate Resource: a `twingate_resource`, `twingate_kubernetes_resource`, `twingate_ssh_resource` or `twingate_web_app_resource`. The Resource should set `is_authoritative = false` and must not also declare the same Group in its own `access_group` block.",
 		Attributes: map[string]schema.Attribute{
 			attr.ResourceID: schema.StringAttribute{
 				Required:      true,
-				Description:   "The ID of the Resource to grant access to.",
+				Description:   "The ID of the Resource to grant access to. Changing it replaces the access.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 				Validators:    []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			attr.GroupID: schema.StringAttribute{
 				Required:      true,
-				Description:   "The ID of the Group that will have access to the Resource.",
+				Description:   "The ID of the Group that will have access to the Resource. Changing it replaces the access.",
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 				Validators:    []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
