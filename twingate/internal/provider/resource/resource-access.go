@@ -73,7 +73,7 @@ func (r *resourceAccess) Configure(_ context.Context, req resource.ConfigureRequ
 	r.accessRegistry = providerData.AccessRegistry
 }
 
-// ModifyPlan fails when the Resource already grants this Group inline. Both grants
+// ModifyPlan fails when the Resource is authoritative, or already grants this Group inline. Both grants
 // write the same access, so whichever applies last wins and destroying either one
 // revokes access the other still believes it owns.
 //
@@ -98,6 +98,17 @@ func (r *resourceAccess) ModifyPlan(ctx context.Context, req resource.ModifyPlan
 	}
 
 	if plan.ResourceID.IsUnknown() || plan.GroupID.IsUnknown() {
+		return
+	}
+
+	if authoritative, known := r.accessRegistry.IsAuthoritative(plan.ResourceID.ValueString()); known && authoritative {
+		resp.Diagnostics.AddAttributeError(
+			path.Root(attr.ResourceID),
+			"Resource is authoritative",
+			fmt.Sprintf("Resource %s has is_authoritative set to true, so its own access_group blocks are the whole access list and every other Group is revoked on its next update, including the one granted here. Set is_authoritative = false on the Resource to grant access from outside it.",
+				plan.ResourceID.ValueString()),
+		)
+
 		return
 	}
 
@@ -302,6 +313,17 @@ func (r *resourceAccess) upsert(ctx context.Context, plan *resourceAccessModel, 
 	if err := r.client.AddResourceAccess(ctx, plan.ResourceID.ValueString(), input); err != nil {
 		addErr(diagnostics, err, operation, TwingateResourceAccess)
 
+		return
+	}
+
+	// Record the grant before confirming it. The mutation has already happened, so if
+	// the read below fails, returning without a state would leave Terraform with no
+	// record of a grant that exists, and the next apply would refuse to create it
+	// again and demand a manual import. Writing the plan first means a failed
+	// confirmation marks the resource tainted and the next apply replaces it.
+	diagnostics.Append(respState.Set(ctx, plan)...)
+
+	if diagnostics.HasError() {
 		return
 	}
 

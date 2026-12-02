@@ -19,15 +19,17 @@ import "sync"
 //     in parallel; claiming at create time is what makes the first one win
 //     deterministically instead of both reading the API before either writes.
 type AccessRegistry struct {
-	mu      sync.Mutex
-	inline  map[string]bool
-	claimed map[string]bool
+	mu            sync.Mutex
+	inline        map[string]bool
+	claimed       map[string]bool
+	authoritative map[string]bool
 }
 
 func NewAccessRegistry() *AccessRegistry {
 	return &AccessRegistry{
-		inline:  make(map[string]bool),
-		claimed: make(map[string]bool),
+		inline:        make(map[string]bool),
+		claimed:       make(map[string]bool),
+		authoritative: make(map[string]bool),
 	}
 }
 
@@ -78,4 +80,34 @@ func (r *AccessRegistry) Claim(resourceID, groupID string) bool {
 	r.claimed[key] = true
 
 	return true
+}
+
+// DeclareAuthoritative records whether a Resource treats its own access_group blocks
+// as the whole access list, which is declared while planning for the same reason the
+// inline grants are.
+func (r *AccessRegistry) DeclareAuthoritative(resourceID string, authoritative bool) {
+	if r == nil || resourceID == "" {
+		return
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.authoritative[resourceID] = authoritative
+}
+
+// IsAuthoritative reports whether the Resource is authoritative, and whether that is
+// known at all: a Resource planned in another run, or not managed by this
+// configuration, has not declared anything.
+func (r *AccessRegistry) IsAuthoritative(resourceID string) (authoritative, known bool) {
+	if r == nil || resourceID == "" {
+		return false, false
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	authoritative, known = r.authoritative[resourceID]
+
+	return authoritative, known
 }

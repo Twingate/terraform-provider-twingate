@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
+	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -133,6 +134,58 @@ func TestCheckAuthoritativeAccessConflict(t *testing.T) {
 
 			assert.Contains(t, err.Error(), "set is_authoritative = false")
 			assert.Contains(t, err.Error(), testResourceName)
+			assert.Contains(t, err.Error(), testResourceID)
+		})
+	}
+}
+
+func TestClaimInlineAccess(t *testing.T) {
+	t.Parallel()
+
+	const otherGroupID = "R3JvdXA6OTk="
+
+	cases := []struct {
+		name        string
+		claimedBy   [2]string
+		groups      []model.AccessGroup
+		expectError bool
+	}{
+		{
+			name:   "nothing else owns these Groups",
+			groups: []model.AccessGroup{{GroupID: testGroupID}, {GroupID: otherGroupID}},
+		},
+		{
+			name:        "a grant already owns one of them",
+			claimedBy:   [2]string{testResourceID, otherGroupID},
+			groups:      []model.AccessGroup{{GroupID: testGroupID}, {GroupID: otherGroupID}},
+			expectError: true,
+		},
+		{
+			name:      "a grant owns the Group on a different Resource",
+			claimedBy: [2]string{"other-resource", testGroupID},
+			groups:    []model.AccessGroup{{GroupID: testGroupID}},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			registry := providerdata.NewAccessRegistry()
+			if c.claimedBy[0] != "" {
+				require.True(t, registry.Claim(c.claimedBy[0], c.claimedBy[1]))
+			}
+
+			err := (&twingateResource{accessRegistry: registry}).claimInlineAccess(testResourceID, c.groups)
+
+			if !c.expectError {
+				assert.NoError(t, err)
+
+				return
+			}
+
+			assert.ErrorIs(t, err, ErrInlineAccessAlreadyGranted)
+			assert.Contains(t, err.Error(), otherGroupID)
 			assert.Contains(t, err.Error(), testResourceID)
 		})
 	}

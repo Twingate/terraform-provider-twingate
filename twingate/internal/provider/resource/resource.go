@@ -54,6 +54,7 @@ var (
 	ErrBypassRoutingWithSecurityPolicy    = errors.New("Bypass Resources cannot have a security policy")
 	ErrBypassRoutingWithPortRestriction   = errors.New("Bypass Resources cannot have port restrictions")
 	ErrAuthoritativeAccessConflict        = errors.New("is_authoritative is true, so access_group must list every Group with access to the Resource, but some Groups have access and are not listed")
+	ErrInlineAccessAlreadyGranted         = errors.New("a twingate_resource_access already grants this Group access to this Resource. Grant it in one place only")
 )
 
 // Ensure the implementation satisfies the desired interfaces.
@@ -119,10 +120,28 @@ func (r *twingateResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 	r.declareInlineAccess(ctx, req, resp)
 }
 
-// declareInlineAccess records every Group this Resource grants through an access_group
-// block, so a twingate_resource_access planned afterwards can warn about granting the
-// same Group twice. Planning this Resource always precedes planning any grant that
-// references its id, so the record is in place by the time the grant is planned.
+// claimInlineAccess takes ownership of the Groups this Resource grants inline, so a
+// twingate_resource_access applying in the same run cannot write the same grant. The
+// plan-time check already rejects that overlap, but it needs this Resource planned
+// first, which only a reference to its id guarantees. Claiming closes the gap when the
+// grant's resource_id is a literal or a variable, at the cost of reporting the conflict
+// during apply and on whichever of the two happens to write second.
+func (r *twingateResource) claimInlineAccess(resourceID string, groups []model.AccessGroup) error {
+	for _, access := range groups {
+		if !r.accessRegistry.Claim(resourceID, access.GroupID) {
+			return fmt.Errorf("%w: Group %s on Resource %s", ErrInlineAccessAlreadyGranted, access.GroupID, resourceID)
+		}
+	}
+
+	return nil
+}
+
+// declareInlineAccess records what a twingate_resource_access planned afterwards needs
+// to know about this Resource: every Group it grants through an access_group block, and
+// whether it is authoritative, meaning those blocks are the whole access list and any
+// other Group is revoked on the Resource's next update. Planning this Resource always
+// precedes planning any grant that references its id, so both are recorded by the time
+// the grant is planned.
 func (r *twingateResource) declareInlineAccess(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	// Nothing to declare when the Resource is being destroyed.
 	if req.Plan.Raw.IsNull() {
@@ -137,6 +156,11 @@ func (r *twingateResource) declareInlineAccess(ctx context.Context, req resource
 	if resourceID.IsNull() || resourceID.IsUnknown() {
 		return
 	}
+
+	var isAuthoritative types.Bool
+
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.IsAuthoritative), &isAuthoritative)...)
+	r.accessRegistry.DeclareAuthoritative(resourceID.ValueString(), convertAuthoritativeFlag(isAuthoritative))
 
 	var groupAccess types.Set
 
@@ -639,6 +663,15 @@ func (r *twingateResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
+	// The id is only known now, so this claim cannot be contested: a grant referencing
+	// it could not have run first. It is taken so that a grant applying later in this
+	// run finds the Group already owned.
+	if err := r.claimInlineAccess(resource.ID, resource.GroupsAccess); err != nil {
+		addErr(&resp.Diagnostics, err, operationCreate, TwingateResource)
+
+		return
+	}
+
 	if err = r.client.AddResourceAccess(ctx, resource.ID, convertResourceAccess(resource.ServiceAccounts, resource.GroupsAccess)); err != nil {
 		addErr(&resp.Diagnostics, err, operationCreate, TwingateResource)
 
@@ -1063,6 +1096,12 @@ func (r *twingateResource) Update(ctx context.Context, req resource.UpdateReques
 
 	input, err := convertResource(&plan)
 	if err != nil {
+		addErr(&resp.Diagnostics, err, operationUpdate, TwingateResource)
+
+		return
+	}
+
+	if err := r.claimInlineAccess(plan.ID.ValueString(), input.GroupsAccess); err != nil {
 		addErr(&resp.Diagnostics, err, operationUpdate, TwingateResource)
 
 		return

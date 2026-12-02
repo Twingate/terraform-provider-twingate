@@ -34,6 +34,16 @@ func newMockedResourceAccess(t *testing.T, readResponse string) (*resourceAccess
 	return &resourceAccess{client: apiClient}, requests
 }
 
+// newSequencedMockedResourceAccess answers successive requests with successive
+// responses, so a failure can be placed at an exact point in a sequence.
+func newSequencedMockedResourceAccess(t *testing.T, responses ...string) (*resourceAccess, *[]string) {
+	t.Helper()
+
+	apiClient, requests := newSequencedMockedClient(t, responses...)
+
+	return &resourceAccess{client: apiClient, accessRegistry: providerdata.NewAccessRegistry()}, requests
+}
+
 // newMockedResourceAccessForCreate answers the pre-create existence check with
 // beforeWrite and every later read with afterWrite, so a create can be exercised
 // without the existence check seeing the access the create is about to make.
@@ -605,4 +615,84 @@ func TestAccessRegistryClaimIsExclusive(t *testing.T) {
 	assert.False(t, registry.Claim(testResourceID, testGroupID), "the same pair must not be claimed twice")
 	assert.True(t, registry.Claim(testResourceID, "R3JvdXA6OTk="), "a different Group is a different claim")
 	assert.True(t, registry.Claim("other-resource", testGroupID), "a different Resource is a different claim")
+}
+
+func TestResourceAccessModifyPlanRejectsAuthoritativeResource(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		declare       bool
+		authoritative bool
+		expectError   bool
+	}{
+		{
+			name:          "the Resource revokes everything it does not list",
+			declare:       true,
+			authoritative: true,
+			expectError:   true,
+		},
+		{
+			name:          "the Resource leaves access granted elsewhere alone",
+			declare:       true,
+			authoritative: false,
+		},
+		{
+			name: "the Resource is not managed by this configuration",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			registry := providerdata.NewAccessRegistry()
+			if c.declare {
+				registry.DeclareAuthoritative(testResourceID, c.authoritative)
+			}
+
+			res := &resourceAccess{accessRegistry: registry}
+
+			resp := &resource.ModifyPlanResponse{}
+			res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{
+				Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
+			}, resp)
+
+			if !c.expectError {
+				assert.Empty(t, resp.Diagnostics, resp.Diagnostics)
+
+				return
+			}
+
+			require.Len(t, resp.Diagnostics.Errors(), 1)
+			failure := resp.Diagnostics.Errors()[0]
+			assert.Equal(t, "Resource is authoritative", failure.Summary())
+			assert.Contains(t, failure.Detail(), testResourceID)
+			assert.Contains(t, failure.Detail(), "is_authoritative = false")
+		})
+	}
+}
+
+func TestResourceAccessCreateKeepsStateWhenReadBackFails(t *testing.T) {
+	t.Parallel()
+
+	// the grant mutation succeeds and the confirming read then fails; the grant now
+	// exists in Twingate, so state must record it rather than leave it untracked
+	res, _ := newSequencedMockedResourceAccess(t,
+		accessReadResponse(), // the pre-create existence check: no access yet
+		`{"data":{"resourceAccessAdd":{"ok":true,"error":null}}}`,
+		`{"errors":[{"message":"internal server error"}]}`, // the read-back fails
+	)
+
+	resp := &resource.CreateResponse{State: nullStateOf(t, res)}
+	res.Create(t.Context(), resource.CreateRequest{
+		Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
+	}, resp)
+
+	require.True(t, resp.Diagnostics.HasError(), "the failed read-back must still be reported")
+
+	var state resourceAccessModel
+	readStateInto(t, resp.State, &state)
+	assert.Equal(t, testResourceAccessID, state.ID.ValueString(), "the grant must be recorded despite the error")
+	assert.Equal(t, testGroupID, state.GroupID.ValueString())
 }
