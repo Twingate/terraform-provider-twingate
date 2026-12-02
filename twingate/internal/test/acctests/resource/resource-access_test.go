@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
+	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
+	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/resource"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/test"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/test/acctests"
 	sdk "github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -252,22 +254,54 @@ func resourceAccessWithResource(terraformName, remoteNetworkName, resourceName, 
 	`, terraformName)
 }
 
-// sshResourceGrant holds the configuration of a twingate_ssh_resource with a
+// pamResourceKind describes one of the PAM resources a grant can target.
+type pamResourceKind struct {
+	// resourceType is the Terraform type, e.g. twingate_ssh_resource.
+	resourceType string
+	address      string
+	// arguments are the ones the kind requires beyond the common ones.
+	arguments    string
+	checkDestroy sdk.TestCheckFunc
+}
+
+func pamResourceKinds() []pamResourceKind {
+	return []pamResourceKind{
+		{
+			resourceType: resource.TwingateKubernetesResource,
+			address:      defaultAddress,
+			checkDestroy: acctests.CheckTwingateKubernetesResourceDestroy,
+		},
+		{
+			resourceType: resource.TwingateSSHResource,
+			address:      "10.0.1.5",
+			checkDestroy: acctests.CheckTwingateSSHResourceDestroy,
+		},
+		{
+			resourceType: resource.TwingateWebAppResource,
+			address:      "internal.acme.com",
+			arguments: fmt.Sprintf("upstream = {\n\t    %s\n\t  }\n\t  downstream = {\n\t    %s\n\t  }",
+				webAppStreamBody(8443, model.TLSClientModeVerifyFull), webAppStreamBody(443, model.TLSServerModeTLS13)),
+			checkDestroy: acctests.CheckTwingateWebAppResourceDestroy,
+		},
+	}
+}
+
+// pamResourceGrant holds the configuration of a PAM resource with a
 // twingate_resource_access granting a Group on it.
-type sshResourceGrant struct {
+type pamResourceGrant struct {
 	theAccess   string
 	theResource string
 	config      string
 }
 
-// newSSHResourceGrant renders the grant next to an SSH resource that takes the given
+// newPAMResourceGrant renders the grant next to a PAM resource that takes the given
 // extra arguments. "GROUP" in them stands for the reference to the Group's id.
-func newSSHResourceGrant(t *testing.T, resourceExtra string) sshResourceGrant {
+func newPAMResourceGrant(t *testing.T, kind pamResourceKind, resourceExtra string) pamResourceGrant {
 	t.Helper()
 
 	remoteNetworkTFName := test.TerraformRandName("test_rn")
 	gatewayTFName := test.TerraformRandName("test_gw")
-	sshResTFName := test.TerraformRandName("test_ssh_res")
+	resourceTFName := test.TerraformRandName("test_pam_res")
 	groupTFName := test.TerraformRandName("test_group")
 	accessTFName := test.TerraformRandName("test_access")
 
@@ -280,54 +314,33 @@ func newSSHResourceGrant(t *testing.T, resourceExtra string) sshResourceGrant {
 	  name = "%[2]s"
 	}
 
-	resource "twingate_ssh_resource" "%[3]s" {
+	resource "%[9]s" "%[3]s" {
 	  name              = "%[4]s"
-	  address           = "10.0.1.5"
+	  address           = "%[10]s"
 	  gateway_id        = twingate_gateway.%[5]s.id
 	  remote_network_id = twingate_remote_network.%[6]s.id
+	  %[11]s
 	  %[8]s
 	}
 
 	resource "twingate_resource_access" "%[7]s" {
-	  resource_id = twingate_ssh_resource.%[3]s.id
+	  resource_id = %[9]s.%[3]s.id
 	  group_id    = twingate_group.%[1]s.id
 	}
-	`, groupTFName, test.RandomGroupName(), sshResTFName, test.RandomName(), gatewayTFName, remoteNetworkTFName, accessTFName, resourceExtra)
+	`, groupTFName, test.RandomGroupName(), resourceTFName, test.RandomName(), gatewayTFName, remoteNetworkTFName, accessTFName, resourceExtra,
+			kind.resourceType, kind.address, kind.arguments)
 
-	return sshResourceGrant{
+	return pamResourceGrant{
 		theAccess:   acctests.TerraformResourceAccess(accessTFName),
-		theResource: acctests.TerraformSSHResource(sshResTFName),
+		theResource: acctests.ResourceName(kind.resourceType, resourceTFName),
 		config:      config,
 	}
 }
 
-// A grant on a PAM resource: the Group is assigned through twingate_resource_access
-// rather than through an access_group block on the twingate_ssh_resource.
-func TestAccTwingateResourceAccessOnSSHResource(t *testing.T) {
-	t.Parallel()
-
-	grant := newSSHResourceGrant(t, `is_authoritative = false`)
-
-	sdk.Test(t, sdk.TestCase{
-		ProtoV6ProviderFactories: acctests.ProviderFactories,
-		PreCheck:                 func() { acctests.PreCheck(t) },
-		TerraformVersionChecks:   acctests.VersionCheckForWriteOnlyAttributes(),
-		CheckDestroy:             acctests.CheckTwingateSSHResourceDestroy,
-		Steps: []sdk.TestStep{
-			{
-				Config: grant.config,
-				Check: acctests.ComposeTestCheckFunc(
-					acctests.CheckTwingateResourceExists(grant.theResource),
-					sdk.TestCheckResourceAttrSet(grant.theAccess, attr.ID),
-				),
-			},
-		},
-	})
-}
-
-// The PAM resources share the access registry with twingate_resource, so a grant on
-// one of them is refused for the same reasons.
-func TestAccTwingateResourceAccessOnSSHResourceRejectsConflicts(t *testing.T) {
+// A grant targets the PAM resources like it does a twingate_resource: the Group is
+// assigned through twingate_resource_access rather than an access_group block. The PAM
+// resources share the access registry, so the grant is refused for the same reasons.
+func TestAccTwingateResourceAccessOnPAMResource(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -336,12 +349,16 @@ func TestAccTwingateResourceAccessOnSSHResourceRejectsConflicts(t *testing.T) {
 		expectError   string
 	}{
 		{
-			name:          "authoritative resource",
+			name:          "grants access",
+			resourceExtra: `is_authoritative = false`,
+		},
+		{
+			name:          "rejects authoritative resource",
 			resourceExtra: `is_authoritative = true`,
 			expectError:   `Resource is authoritative`,
 		},
 		{
-			name: "group also granted inline",
+			name: "rejects group also granted inline",
 			resourceExtra: `is_authoritative = false
 	  access_group {
 	    group_id = GROUP
@@ -350,22 +367,35 @@ func TestAccTwingateResourceAccessOnSSHResourceRejectsConflicts(t *testing.T) {
 		},
 	}
 
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
+	for _, kind := range pamResourceKinds() {
+		t.Run(kind.resourceType, func(t *testing.T) {
 			t.Parallel()
 
-			sdk.Test(t, sdk.TestCase{
-				ProtoV6ProviderFactories: acctests.ProviderFactories,
-				PreCheck:                 func() { acctests.PreCheck(t) },
-				TerraformVersionChecks:   acctests.VersionCheckForWriteOnlyAttributes(),
-				CheckDestroy:             acctests.CheckTwingateSSHResourceDestroy,
-				Steps: []sdk.TestStep{
-					{
-						Config:      newSSHResourceGrant(t, c.resourceExtra).config,
-						ExpectError: regexp.MustCompile(c.expectError),
-					},
-				},
-			})
+			// The cases of one kind run one after another: every one of them needs
+			// its own certificate authorities, and a tenant has a limited number.
+			for _, c := range cases {
+				t.Run(c.name, func(t *testing.T) {
+					grant := newPAMResourceGrant(t, kind, c.resourceExtra)
+
+					step := sdk.TestStep{Config: grant.config}
+					if c.expectError != "" {
+						step.ExpectError = regexp.MustCompile(c.expectError)
+					} else {
+						step.Check = acctests.ComposeTestCheckFunc(
+							acctests.CheckTwingateResourceExists(grant.theResource),
+							sdk.TestCheckResourceAttrSet(grant.theAccess, attr.ID),
+						)
+					}
+
+					sdk.Test(t, sdk.TestCase{
+						ProtoV6ProviderFactories: acctests.ProviderFactories,
+						PreCheck:                 func() { acctests.PreCheck(t) },
+						TerraformVersionChecks:   acctests.VersionCheckForWriteOnlyAttributes(),
+						CheckDestroy:             kind.checkDestroy,
+						Steps:                    []sdk.TestStep{step},
+					})
+				})
+			}
 		})
 	}
 }
