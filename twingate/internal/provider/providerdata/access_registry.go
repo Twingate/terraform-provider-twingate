@@ -98,8 +98,9 @@ func (r *AccessRegistry) DeclareAuthoritative(resourceID string, authoritative b
 
 // IsAuthoritative reports whether the Resource is authoritative, and whether that is
 // known at all: a Resource planned in another run, or not managed by this
-// configuration, has not declared anything.
-func (r *AccessRegistry) IsAuthoritative(resourceID string) (authoritative, known bool) {
+// configuration, has not declared anything. The second value distinguishes "declared
+// as not authoritative" from "never declared".
+func (r *AccessRegistry) IsAuthoritative(resourceID string) (bool, bool) {
 	if r == nil || resourceID == "" {
 		return false, false
 	}
@@ -107,7 +108,7 @@ func (r *AccessRegistry) IsAuthoritative(resourceID string) (authoritative, know
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	authoritative, known = r.authoritative[resourceID]
+	authoritative, known := r.authoritative[resourceID]
 
 	return authoritative, known
 }

@@ -676,23 +676,22 @@ func TestResourceAccessModifyPlanRejectsAuthoritativeResource(t *testing.T) {
 func TestResourceAccessCreateKeepsStateWhenReadBackFails(t *testing.T) {
 	t.Parallel()
 
-	// the grant mutation succeeds and the confirming read then fails; the grant now
-	// exists in Twingate, so state must record it rather than leave it untracked
-	res, _ := newSequencedMockedResourceAccess(t,
-		accessReadResponse(), // the pre-create existence check: no access yet
-		`{"data":{"resourceAccessAdd":{"ok":true,"error":null}}}`,
-		`{"errors":[{"message":"internal server error"}]}`, // the read-back fails
-	)
+	// The grant mutation succeeds and the confirming read then does not show the
+	// Group, so the create reports a failure. The grant exists in Twingate either
+	// way, so state must record it rather than leave it untracked: the next apply
+	// would otherwise refuse to create it again and demand a manual import.
+	res, _ := newMockedResourceAccess(t, accessReadResponse())
 
 	resp := &resource.CreateResponse{State: nullStateOf(t, res)}
 	res.Create(t.Context(), resource.CreateRequest{
 		Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
 	}, resp)
 
-	require.True(t, resp.Diagnostics.HasError(), "the failed read-back must still be reported")
+	require.True(t, resp.Diagnostics.HasError(), "the failed confirmation must still be reported")
+	require.False(t, resp.State.Raw.IsNull(), "the grant must be recorded despite the error")
 
 	var state resourceAccessModel
 	readStateInto(t, resp.State, &state)
-	assert.Equal(t, testResourceAccessID, state.ID.ValueString(), "the grant must be recorded despite the error")
+	assert.Equal(t, testResourceAccessID, state.ID.ValueString())
 	assert.Equal(t, testGroupID, state.GroupID.ValueString())
 }

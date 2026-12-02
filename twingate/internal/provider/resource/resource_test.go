@@ -5,7 +5,10 @@ import (
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -187,6 +190,94 @@ func TestClaimInlineAccess(t *testing.T) {
 			assert.ErrorIs(t, err, ErrInlineAccessAlreadyGranted)
 			assert.Contains(t, err.Error(), otherGroupID)
 			assert.Contains(t, err.Error(), testResourceID)
+		})
+	}
+}
+
+func TestDeclareInlineAccess(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	cases := []struct {
+		name                  string
+		destroying            bool
+		id                    types.String
+		isAuthoritative       types.Bool
+		groups                types.Set
+		expectedGroups        []string
+		expectAuthoritative   bool
+		expectAuthoritativeOK bool
+	}{
+		{
+			name:                  "an authoritative Resource with two inline Groups",
+			id:                    types.StringValue(testResourceID),
+			isAuthoritative:       types.BoolValue(true),
+			groups:                makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testGroupID, types.StringNull()), makeTestAccessGroup(ctx, "R3JvdXA6OTk=", types.StringNull())),
+			expectedGroups:        []string{testGroupID, "R3JvdXA6OTk="},
+			expectAuthoritative:   true,
+			expectAuthoritativeOK: true,
+		},
+		{
+			name:                  "a non-authoritative Resource with no inline Groups",
+			id:                    types.StringValue(testResourceID),
+			isAuthoritative:       types.BoolValue(false),
+			groups:                makeObjectsSetNull(ctx, accessGroupAttributeTypes()),
+			expectAuthoritativeOK: true,
+		},
+		{
+			// Optional+Computed with no default, so an omitted value plans as unknown
+			name:                  "an unknown is_authoritative is treated as the default",
+			id:                    types.StringValue(testResourceID),
+			isAuthoritative:       types.BoolUnknown(),
+			groups:                makeObjectsSetNull(ctx, accessGroupAttributeTypes()),
+			expectAuthoritative:   true,
+			expectAuthoritativeOK: true,
+		},
+		{
+			name:            "on create the id is not yet known",
+			id:              types.StringUnknown(),
+			isAuthoritative: types.BoolValue(true),
+			groups:          makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testGroupID, types.StringNull())),
+		},
+		{
+			name:       "the Resource is being destroyed",
+			destroying: true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			registry := providerdata.NewAccessRegistry()
+			res := &twingateResource{accessRegistry: registry}
+
+			plan := tfsdk.Plan{Schema: resourceSchema(t, res)}
+			if c.destroying {
+				plan.Raw = tftypes.NewValue(plan.Schema.Type().TerraformType(ctx), nil)
+			} else {
+				model := testResourceModel(t)
+				model.ID = c.id
+				model.IsAuthoritative = c.isAuthoritative
+				model.GroupAccess = c.groups
+				plan = planOf(t, res, model)
+			}
+
+			resp := &resource.ModifyPlanResponse{}
+			res.declareInlineAccess(ctx, resource.ModifyPlanRequest{Plan: plan}, resp)
+
+			assert.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
+
+			for _, groupID := range c.expectedGroups {
+				assert.True(t, registry.DeclaredInline(testResourceID, groupID), "expected %s to be declared", groupID)
+			}
+
+			assert.False(t, registry.DeclaredInline(testResourceID, "R3JvdXA6bm90LWRlY2xhcmVk"))
+
+			authoritative, known := registry.IsAuthoritative(testResourceID)
+			assert.Equal(t, c.expectAuthoritativeOK, known)
+			assert.Equal(t, c.expectAuthoritative, authoritative)
 		})
 	}
 }
