@@ -30,6 +30,7 @@ var (
 	ErrResourceAccessNotFound        = errors.New("group does not have access to the resource")
 	ErrResourceAccessNotGroupID      = errors.New("group_id must be the ID of a Group")
 	ErrResourceAccessAlreadyExists   = errors.New("the Group already has access to the Resource")
+	ErrResourceAccessGrantedInline   = errors.New("an access_group block on the twingate_resource already grants this Group access to this Resource. Grant it in one place only")
 	ErrResourceAccessDuplicateGrant  = errors.New("more than one twingate_resource_access grants this Group access to this Resource. Grant it in one place only")
 )
 
@@ -224,7 +225,14 @@ func (r *resourceAccessResource) Create(ctx context.Context, req resource.Create
 	// applies them in parallel; without the claim two grants for the same pair can
 	// both read the API before either writes, both see no access, and both succeed.
 	if !r.accessRegistry.Claim(plan.ResourceID.ValueString(), plan.GroupID.ValueString()) {
-		addErr(&resp.Diagnostics, fmt.Errorf("%w: %s", ErrResourceAccessDuplicateGrant, plan.ID.ValueString()),
+		// The claim is shared with twingate_resource, which takes it for the Groups
+		// of its access_group blocks; name whichever of the two holds it.
+		conflict := ErrResourceAccessDuplicateGrant
+		if r.accessRegistry.DeclaredInline(plan.ResourceID.ValueString(), plan.GroupID.ValueString()) {
+			conflict = ErrResourceAccessGrantedInline
+		}
+
+		addErr(&resp.Diagnostics, fmt.Errorf("%w: %s", conflict, plan.ID.ValueString()),
 			operationCreate, TwingateResourceAccess)
 
 		return

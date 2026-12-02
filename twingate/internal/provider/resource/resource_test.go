@@ -184,7 +184,7 @@ func TestClaimInlineAccess(t *testing.T) {
 				require.True(t, registry.Claim(c.claimedBy[0], c.claimedBy[1]))
 			}
 
-			err := (&twingateResource{accessRegistry: registry}).claimInlineAccess(testResourceID, c.groups)
+			err := (&twingateResource{baseResource: baseResource{accessRegistry: registry}}).claimInlineAccess(testResourceID, c.groups)
 
 			if !c.expectError {
 				assert.NoError(t, err)
@@ -256,7 +256,7 @@ func TestDeclareInlineAccess(t *testing.T) {
 			t.Parallel()
 
 			registry := providerdata.NewAccessRegistry()
-			res := &twingateResource{accessRegistry: registry}
+			res := &twingateResource{baseResource: baseResource{accessRegistry: registry}}
 
 			plan := tfsdk.Plan{Schema: resourceSchema(t, res)}
 			if c.destroying {
@@ -297,7 +297,7 @@ func TestResourceUpdateRejectsGroupClaimedByAGrant(t *testing.T) {
 	require.True(t, registry.Claim(testResourceID, testAccessGroupID))
 
 	// no client: the claim is checked before any request, so none may be made
-	res := &twingateResource{accessRegistry: registry}
+	res := &twingateResource{baseResource: baseResource{accessRegistry: registry}}
 
 	plan := testResourceModel(t)
 	plan.ID = types.StringValue(testResourceID)

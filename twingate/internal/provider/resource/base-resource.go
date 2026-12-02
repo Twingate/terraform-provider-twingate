@@ -2,6 +2,7 @@ package resource
 
 import (
 	"context"
+	"fmt"
 	"maps"
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
@@ -90,6 +91,10 @@ func withBaseAttributes(attributes map[string]schema.Attribute) map[string]schem
 type baseResource struct {
 	client      *client.Client
 	defaultTags map[string]string
+
+	// accessRegistry is shared by every resource of the provider; see
+	// providerdata.AccessRegistry.
+	accessRegistry *providerdata.AccessRegistry
 }
 
 func (r *baseResource) Configure(_ context.Context, req resource.ConfigureRequest, _ *resource.ConfigureResponse) {
@@ -104,15 +109,94 @@ func (r *baseResource) Configure(_ context.Context, req resource.ConfigureReques
 
 	r.client = providerData.Client
 	r.defaultTags = providerData.DefaultTags
+	r.accessRegistry = providerData.AccessRegistry
 }
 
 // ModifyPlan merges provider default tags with the user-declared tags into
 // `tags_all` and suppresses `access_policy` drift when the config omits the block
 // and state holds only the API default values. ModifyPlan runs after all
 // attribute-level plan modifiers, so this override is final.
+// It also declares the inline access of the resource to the access registry.
 func (r *baseResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	planTagsAll(ctx, req, resp, r.defaultTags)
 	suppressAccessPolicyDefaultDrift(ctx, req, resp)
+	r.declareInlineAccess(ctx, req, resp)
+}
+
+// claimInlineAccess takes ownership of the Groups this Resource grants inline, so a
+// twingate_resource_access applying in the same run cannot write the same grant. The
+// plan-time check already rejects that overlap, but it needs this Resource planned
+// first, which only a reference to its id guarantees. Claiming closes the gap when the
+// grant's resource_id is a literal or a variable, at the cost of reporting the conflict
+// during apply and on whichever of the two happens to write second.
+func (r *baseResource) claimInlineAccess(resourceID string, groups []model.AccessGroup) error {
+	for _, access := range groups {
+		if !r.accessRegistry.Claim(resourceID, access.GroupID) {
+			return fmt.Errorf("%w: Group %s on Resource %s", ErrInlineAccessAlreadyGranted, access.GroupID, resourceID)
+		}
+	}
+
+	return nil
+}
+
+// declareInlineAccess records what a twingate_resource_access planned afterwards needs
+// to know about this Resource: every Group it grants through an access_group block, and
+// whether it is authoritative, meaning those blocks are the whole access list and any
+// other Group is revoked on the Resource's next update. Planning this Resource always
+// precedes planning any grant that references its id, so both are recorded by the time
+// the grant is planned.
+func (r *baseResource) declareInlineAccess(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	// Nothing to declare when the Resource is being destroyed.
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var resourceID types.String
+
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.ID), &resourceID)...)
+
+	// On create the id is still unknown, so no grant can reference it yet.
+	if resourceID.IsNull() || resourceID.IsUnknown() {
+		return
+	}
+
+	var isAuthoritative types.Bool
+
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.IsAuthoritative), &isAuthoritative)...)
+
+	var groupAccess types.Set
+
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.AccessGroup), &groupAccess)...)
+
+	accessGroups, err := getGroupAccessAttribute(groupAccess)
+	if err != nil {
+		accessGroups = nil
+	}
+
+	r.declareAccess(resourceID.ValueString(), convertAuthoritativeFlag(isAuthoritative), accessGroups)
+}
+
+// registerCreatedAccess declares and claims the access of a resource that was just
+// created. Its id is only known now, so nothing could be declared while planning, and
+// for the same reason the claim cannot be contested: a grant referencing the id could
+// not have run first. The claim is taken so that a grant applying later in this run
+// finds the Group already owned.
+func (r *baseResource) registerCreatedAccess(res model.BaseResource, isAuthoritative bool) error {
+	r.declareAccess(res.ID, isAuthoritative, res.GroupsAccess)
+
+	return r.claimInlineAccess(res.ID, res.GroupsAccess)
+}
+
+// declareAccess records whether a resource is authoritative and the Groups it grants
+// inline. A resource that is being created declares them once its id is known: a
+// grant referencing that id is planned again while applying, after this resource
+// exists, and has to find the declaration by then.
+func (r *baseResource) declareAccess(resourceID string, isAuthoritative bool, groups []model.AccessGroup) {
+	r.accessRegistry.DeclareAuthoritative(resourceID, isAuthoritative)
+
+	for _, access := range groups {
+		r.accessRegistry.DeclareInline(resourceID, access.GroupID)
+	}
 }
 
 // deleteResource deletes the resource in state with the delete call of its kind.

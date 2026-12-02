@@ -20,21 +20,26 @@ import "sync"
 //     deterministically instead of both reading the API before either writes.
 type AccessRegistry struct {
 	mu            sync.Mutex
-	inline        map[string]bool
-	claimed       map[string]bool
+	inline        map[accessPair]bool
+	claimed       map[accessPair]bool
 	authoritative map[string]bool
 }
 
 func NewAccessRegistry() *AccessRegistry {
 	return &AccessRegistry{
-		inline:        make(map[string]bool),
-		claimed:       make(map[string]bool),
+		inline:        make(map[accessPair]bool),
+		claimed:       make(map[accessPair]bool),
 		authoritative: make(map[string]bool),
 	}
 }
 
-func accessKey(resourceID, groupID string) string {
-	return resourceID + "/" + groupID
+// accessPair identifies a grant: a Group on a Resource.
+type accessPair struct {
+	resourceID, groupID string
+}
+
+func accessKey(resourceID, groupID string) accessPair {
+	return accessPair{resourceID: resourceID, groupID: groupID}
 }
 
 // DeclareInline records that resourceID grants groupID through an access_group block.

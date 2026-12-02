@@ -11,7 +11,6 @@ import (
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/client"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
-	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/utils"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	tfattr "github.com/hashicorp/terraform-plugin-framework/attr"
@@ -59,8 +58,6 @@ func NewResourceResource() resource.Resource {
 
 type twingateResource struct {
 	baseResource
-
-	accessRegistry *providerdata.AccessRegistry
 }
 
 type resourceModel struct {
@@ -74,76 +71,6 @@ type resourceModel struct {
 
 func (r *twingateResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = TwingateResource
-}
-
-func (r *twingateResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	r.baseResource.Configure(ctx, req, resp)
-
-	if providerData, ok := req.ProviderData.(*providerdata.ProviderData); ok {
-		r.accessRegistry = providerData.AccessRegistry
-	}
-}
-
-func (r *twingateResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	r.baseResource.ModifyPlan(ctx, req, resp)
-
-	r.declareInlineAccess(ctx, req, resp)
-}
-
-// claimInlineAccess takes ownership of the Groups this Resource grants inline, so a
-// twingate_resource_access applying in the same run cannot write the same grant. The
-// plan-time check already rejects that overlap, but it needs this Resource planned
-// first, which only a reference to its id guarantees. Claiming closes the gap when the
-// grant's resource_id is a literal or a variable, at the cost of reporting the conflict
-// during apply and on whichever of the two happens to write second.
-func (r *twingateResource) claimInlineAccess(resourceID string, groups []model.AccessGroup) error {
-	for _, access := range groups {
-		if !r.accessRegistry.Claim(resourceID, access.GroupID) {
-			return fmt.Errorf("%w: Group %s on Resource %s", ErrInlineAccessAlreadyGranted, access.GroupID, resourceID)
-		}
-	}
-
-	return nil
-}
-
-// declareInlineAccess records what a twingate_resource_access planned afterwards needs
-// to know about this Resource: every Group it grants through an access_group block, and
-// whether it is authoritative, meaning those blocks are the whole access list and any
-// other Group is revoked on the Resource's next update. Planning this Resource always
-// precedes planning any grant that references its id, so both are recorded by the time
-// the grant is planned.
-func (r *twingateResource) declareInlineAccess(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	// Nothing to declare when the Resource is being destroyed.
-	if req.Plan.Raw.IsNull() {
-		return
-	}
-
-	var resourceID types.String
-
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.ID), &resourceID)...)
-
-	// On create the id is still unknown, so no grant can reference it yet.
-	if resourceID.IsNull() || resourceID.IsUnknown() {
-		return
-	}
-
-	var isAuthoritative types.Bool
-
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.IsAuthoritative), &isAuthoritative)...)
-	r.accessRegistry.DeclareAuthoritative(resourceID.ValueString(), convertAuthoritativeFlag(isAuthoritative))
-
-	var groupAccess types.Set
-
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.AccessGroup), &groupAccess)...)
-
-	accessGroups, err := getGroupAccessAttribute(groupAccess)
-	if err != nil {
-		return
-	}
-
-	for _, access := range accessGroups {
-		r.accessRegistry.DeclareInline(resourceID.ValueString(), access.GroupID)
-	}
 }
 
 func (r *twingateResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -400,10 +327,7 @@ func (r *twingateResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	// The id is only known now, so this claim cannot be contested: a grant referencing
-	// it could not have run first. It is taken so that a grant applying later in this
-	// run finds the Group already owned.
-	if err := r.claimInlineAccess(resource.ID, resource.GroupsAccess); err != nil {
+	if err := r.registerCreatedAccess(resource.BaseResource, input.IsAuthoritative); err != nil {
 		addErr(&resp.Diagnostics, err, operationCreate, TwingateResource)
 
 		return
