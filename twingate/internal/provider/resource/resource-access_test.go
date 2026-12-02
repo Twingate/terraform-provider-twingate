@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -503,4 +504,84 @@ func TestResourceAccessCreateReportsFailures(t *testing.T) {
 			assert.True(t, resp.State.Raw.IsNull(), "nothing was granted, so nothing may be recorded")
 		})
 	}
+}
+
+func TestResourceAccessImportStateRejectsWhatItCannotImport(t *testing.T) {
+	cases := []struct {
+		name     string
+		importID string
+		response string
+		wantErr  error
+	}{
+		{
+			name:     "no separator",
+			importID: testResourceID,
+			wantErr:  ErrInvalidResourceAccessImportID,
+		},
+		{
+			name:     "an empty resource id",
+			importID: resourceAccessIDSeparator + testGroupID,
+			wantErr:  ErrInvalidResourceAccessImportID,
+		},
+		{
+			name:     "an empty group id",
+			importID: testResourceID + resourceAccessIDSeparator,
+			wantErr:  ErrInvalidResourceAccessImportID,
+		},
+		{
+			name:     "the Group does not have access",
+			importID: testResourceAccessID,
+			response: accessReadResponse(),
+			wantErr:  ErrResourceAccessNotFound,
+		},
+		{
+			name:     "the Resource cannot be read",
+			importID: testResourceAccessID,
+			response: `{"errors":[{"message":"internal server error"}]}`,
+			wantErr:  errors.New("internal server error"),
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			response := c.response
+			if response == "" {
+				response = accessReadResponse()
+			}
+
+			res, _ := newMockedResourceAccess(t, response)
+
+			resp := &resource.ImportStateResponse{State: nullStateOf(t, res)}
+			res.ImportState(t.Context(), resource.ImportStateRequest{ID: c.importID}, resp)
+
+			require.True(t, resp.Diagnostics.HasError())
+			assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), c.wantErr.Error())
+			assert.True(t, resp.State.Raw.IsNull())
+		})
+	}
+}
+
+func TestConvertResourceAccessInputRejectsBadInput(t *testing.T) {
+	t.Parallel()
+
+	t.Run("group_id is not a Group", func(t *testing.T) {
+		t.Parallel()
+
+		plan := testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))
+		plan.GroupID = types.StringValue(testResourceID)
+
+		_, err := convertResourceAccessInput(&plan)
+		assert.ErrorIs(t, err, ErrResourceAccessNotGroupID)
+	})
+
+	t.Run("the access policy cannot be parsed", func(t *testing.T) {
+		t.Parallel()
+
+		plan := testResourceAccessModel(t, types.StringNull(),
+			accessPolicySet(t, "AUTO_LOCK", "MANUAL", "not a duration"))
+
+		_, err := convertResourceAccessInput(&plan)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "access_policy")
+	})
 }

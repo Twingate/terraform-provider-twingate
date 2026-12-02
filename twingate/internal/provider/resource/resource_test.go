@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"encoding/base64"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -71,6 +72,42 @@ func TestConvertResourceTags(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, c.expected, converted.Tags)
+		})
+	}
+}
+
+func TestCheckGlobalID(t *testing.T) {
+	t.Parallel()
+
+	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+	cases := []struct {
+		name    string
+		id      string
+		wantErr bool
+	}{
+		{name: "a Group", id: encode("Group:1")},
+		{name: "a ServiceAccount", id: encode("ServiceAccount:1")},
+		{name: "a Resource is neither", id: encode("Resource:1"), wantErr: true},
+		{name: "not base64", id: "not base64!", wantErr: true},
+		{name: "no separator", id: encode("Group"), wantErr: true},
+		{name: "too many separators", id: encode("Group:1:2"), wantErr: true},
+		{name: "empty", id: "", wantErr: true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := checkGlobalID(c.id)
+
+			if !c.wantErr {
+				assert.NoError(t, err)
+
+				return
+			}
+
+			assert.ErrorIs(t, err, ErrWrongGlobalID)
 		})
 	}
 }
