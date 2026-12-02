@@ -8,7 +8,9 @@ import (
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -32,16 +34,6 @@ func newMockedResourceAccess(t *testing.T, readResponse string) (*resourceAccess
 	apiClient, requests := newRoutedMockedClient(t, readResponse, resourceAccessMutationResponses)
 
 	return &resourceAccess{client: apiClient}, requests
-}
-
-// newSequencedMockedResourceAccess answers successive requests with successive
-// responses, so a failure can be placed at an exact point in a sequence.
-func newSequencedMockedResourceAccess(t *testing.T, responses ...string) (*resourceAccess, *[]string) {
-	t.Helper()
-
-	apiClient, requests := newSequencedMockedClient(t, responses...)
-
-	return &resourceAccess{client: apiClient, accessRegistry: providerdata.NewAccessRegistry()}, requests
 }
 
 // newMockedResourceAccessForCreate answers the pre-create existence check with
@@ -571,16 +563,41 @@ func TestResourceAccessModifyPlanRejectsInlineDuplicate(t *testing.T) {
 	}
 }
 
-func TestInlineAccessRegistryIgnoresEmptyIDs(t *testing.T) {
+func TestAccessRegistryIgnoresUnusableInput(t *testing.T) {
 	t.Parallel()
 
 	registry := providerdata.NewAccessRegistry()
+
+	// an empty id identifies nothing, so it must never be recorded or matched
 	registry.DeclareInline("", testGroupID)
 	registry.DeclareInline(testResourceID, "")
+	registry.DeclareAuthoritative("", true)
 
 	assert.False(t, registry.DeclaredInline("", testGroupID))
 	assert.False(t, registry.DeclaredInline(testResourceID, ""))
 	assert.False(t, registry.DeclaredInline(testResourceID, testGroupID))
+	assert.True(t, registry.Claim("", testGroupID), "an unusable claim cannot block anything")
+	assert.True(t, registry.Claim(testResourceID, ""))
+
+	authoritative, known := registry.IsAuthoritative("")
+	assert.False(t, known)
+	assert.False(t, authoritative)
+
+	authoritative, known = registry.IsAuthoritative(testResourceID)
+	assert.False(t, known, "declaring an empty id must not record anything")
+	assert.False(t, authoritative)
+
+	// a resource configured without provider data holds no registry at all
+	var absent *providerdata.AccessRegistry
+
+	absent.DeclareInline(testResourceID, testGroupID)
+	absent.DeclareAuthoritative(testResourceID, true)
+	assert.False(t, absent.DeclaredInline(testResourceID, testGroupID))
+	assert.True(t, absent.Claim(testResourceID, testGroupID))
+
+	authoritative, known = absent.IsAuthoritative(testResourceID)
+	assert.False(t, known)
+	assert.False(t, authoritative)
 }
 
 func TestResourceAccessCreateRejectsDuplicateGrant(t *testing.T) {
@@ -674,7 +691,9 @@ func TestResourceAccessModifyPlanRejectsAuthoritativeResource(t *testing.T) {
 }
 
 func TestResourceAccessCreateKeepsStateWhenReadBackFails(t *testing.T) {
-	t.Parallel()
+	// Not parallel: httpmock routes every mocked client through one global
+	// transport keyed by URL, so a responder registered by a parallel test
+	// answers this one's requests too.
 
 	// The grant mutation succeeds and the confirming read then does not show the
 	// Group, so the create reports a failure. The grant exists in Twingate either
@@ -694,4 +713,42 @@ func TestResourceAccessCreateKeepsStateWhenReadBackFails(t *testing.T) {
 	readStateInto(t, resp.State, &state)
 	assert.Equal(t, testResourceAccessID, state.ID.ValueString())
 	assert.Equal(t, testGroupID, state.GroupID.ValueString())
+}
+
+func TestResourceAccessModifyPlanSkipsWhatItCannotJudge(t *testing.T) {
+	t.Parallel()
+
+	registry := providerdata.NewAccessRegistry()
+	registry.DeclareAuthoritative(testResourceID, true)
+	registry.DeclareInline(testResourceID, testGroupID)
+
+	res := &resourceAccess{accessRegistry: registry}
+	schema := resourceSchema(t, res)
+
+	t.Run("the grant is being destroyed", func(t *testing.T) {
+		t.Parallel()
+
+		resp := &resource.ModifyPlanResponse{}
+		res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{
+			Plan: tfsdk.Plan{
+				Schema: schema,
+				Raw:    tftypes.NewValue(schema.Type().TerraformType(t.Context()), nil),
+			},
+		}, resp)
+
+		assert.Empty(t, resp.Diagnostics, "a grant on its way out conflicts with nothing")
+	})
+
+	t.Run("the ids are not known yet", func(t *testing.T) {
+		t.Parallel()
+
+		plan := testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))
+		plan.ResourceID = types.StringUnknown()
+		plan.GroupID = types.StringUnknown()
+
+		resp := &resource.ModifyPlanResponse{}
+		res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Plan: planOf(t, res, plan)}, resp)
+
+		assert.Empty(t, resp.Diagnostics, "nothing can be judged before the ids resolve")
+	})
 }
