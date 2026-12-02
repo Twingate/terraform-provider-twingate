@@ -16,11 +16,11 @@ import (
 )
 
 const (
-	testGroupID                 = "R3JvdXA6MQ=="
+	testStandaloneGroupID       = "R3JvdXA6MQ=="
 	testOtherGroupID            = "R3JvdXA6Mg=="
 	testSecurityPolicyID        = "U2VjdXJpdHlQb2xpY3k6MQ=="
 	testDefaultSecurityPolicyID = "U2VjdXJpdHlQb2xpY3k6MA=="
-	testResourceAccessID        = testResourceID + resourceAccessIDSeparator + testGroupID
+	testResourceAccessID        = testResourceID + resourceAccessIDSeparator + testStandaloneGroupID
 )
 
 var resourceAccessMutationResponses = []mockRoute{
@@ -28,18 +28,18 @@ var resourceAccessMutationResponses = []mockRoute{
 	{"resourceAccessRemove", `{"data":{"resourceAccessRemove":{"ok":true,"error":null}}}`},
 }
 
-func newMockedResourceAccess(t *testing.T, readResponse string) (*resourceAccess, *[]string) {
+func newMockedResourceAccess(t *testing.T, readResponse string) (*standaloneResourceAccess, *[]string) {
 	t.Helper()
 
 	apiClient, requests := newRoutedMockedClient(t, readResponse, resourceAccessMutationResponses)
 
-	return &resourceAccess{client: apiClient}, requests
+	return &standaloneResourceAccess{client: apiClient}, requests
 }
 
 // newMockedResourceAccessForCreate answers the pre-create existence check with
 // beforeWrite and every later read with afterWrite, so a create can be exercised
 // without the existence check seeing the access the create is about to make.
-func newMockedResourceAccessForCreate(t *testing.T, beforeWrite, afterWrite string) (*resourceAccess, *[]string) {
+func newMockedResourceAccessForCreate(t *testing.T, beforeWrite, afterWrite string) (*standaloneResourceAccess, *[]string) {
 	t.Helper()
 
 	var (
@@ -64,7 +64,7 @@ func newMockedResourceAccessForCreate(t *testing.T, beforeWrite, afterWrite stri
 		return afterWrite
 	})
 
-	return &resourceAccess{client: apiClient}, &requests
+	return &standaloneResourceAccess{client: apiClient}, &requests
 }
 
 func accessReadResponse(edges ...string) string {
@@ -117,7 +117,7 @@ func testResourceAccessModel(t *testing.T, securityPolicyID types.String, access
 	return resourceAccessModel{
 		ID:               types.StringUnknown(),
 		ResourceID:       types.StringValue(testResourceID),
-		GroupID:          types.StringValue(testGroupID),
+		GroupID:          types.StringValue(testStandaloneGroupID),
 		SecurityPolicyID: securityPolicyID,
 		AccessPolicy:     accessPolicy,
 	}
@@ -149,7 +149,7 @@ func TestResourceAccessCreate(t *testing.T) {
 		{
 			name:                     "security policy and access policy are sent",
 			plan:                     testResourceAccessModel(t, types.StringValue(testSecurityPolicyID), accessPolicySet(t, "AUTO_LOCK", "AUTOMATIC", "30d")),
-			apiEdge:                  groupEdge(testGroupID, testSecurityPolicyID, `{"mode":"AUTO_LOCK","durationSeconds":2592000}`),
+			apiEdge:                  groupEdge(testStandaloneGroupID, testSecurityPolicyID, `{"mode":"AUTO_LOCK","durationSeconds":2592000}`),
 			expectedSecurityPolicyID: testSecurityPolicyID,
 			expectedApprovalMode:     "AUTOMATIC",
 			expectedAccessPolicy:     map[string]any{"mode": "AUTO_LOCK", "durationSeconds": float64(2592000)},
@@ -158,7 +158,7 @@ func TestResourceAccessCreate(t *testing.T) {
 		{
 			name:                     "omitted security policy stays null in state",
 			plan:                     testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t)),
-			apiEdge:                  groupEdge(testGroupID, testDefaultSecurityPolicyID, `{"mode":"MANUAL","durationSeconds":null}`),
+			apiEdge:                  groupEdge(testStandaloneGroupID, testDefaultSecurityPolicyID, `{"mode":"MANUAL","durationSeconds":null}`),
 			expectedSecurityPolicyID: nil,
 			expectedApprovalMode:     nil,
 			expectedAccessPolicy:     map[string]any{"mode": "MANUAL", "durationSeconds": nil},
@@ -178,7 +178,7 @@ func TestResourceAccessCreate(t *testing.T) {
 
 			require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
 			assert.Equal(t, map[string]any{
-				"principalId":      testGroupID,
+				"principalId":      testStandaloneGroupID,
 				"securityPolicyId": c.expectedSecurityPolicyID,
 				"approvalMode":     c.expectedApprovalMode,
 				"accessPolicy":     c.expectedAccessPolicy,
@@ -246,7 +246,7 @@ func TestResourceAccessCreateRejectsExistingAccess(t *testing.T) {
 	// twingate_resource_access, or a grant made outside Terraform; adopting it
 	// would overwrite its policies here and revoke it on destroy
 	res, requests := newMockedResourceAccess(t, accessReadResponse(
-		groupEdge(testGroupID, testDefaultSecurityPolicyID, ""),
+		groupEdge(testStandaloneGroupID, testDefaultSecurityPolicyID, ""),
 	))
 
 	resp := &resource.CreateResponse{State: nullStateOf(t, res)}
@@ -274,7 +274,7 @@ func TestResourceAccessUpdate(t *testing.T) {
 			name:                     "security policy and access policy change in place",
 			state:                    testResourceAccessModel(t, types.StringValue(testDefaultSecurityPolicyID), nullAccessPolicySet(t)),
 			plan:                     testResourceAccessModel(t, types.StringValue(testSecurityPolicyID), accessPolicySet(t, "AUTO_LOCK", "AUTOMATIC", "2d")),
-			apiEdge:                  groupEdge(testGroupID, testSecurityPolicyID, `{"mode":"AUTO_LOCK","durationSeconds":172800}`),
+			apiEdge:                  groupEdge(testStandaloneGroupID, testSecurityPolicyID, `{"mode":"AUTO_LOCK","durationSeconds":172800}`),
 			expectedSecurityPolicyID: testSecurityPolicyID,
 			expectedState:            testResourceAccessModel(t, types.StringValue(testSecurityPolicyID), accessPolicySet(t, "AUTO_LOCK", "AUTOMATIC", "2d")),
 		},
@@ -282,7 +282,7 @@ func TestResourceAccessUpdate(t *testing.T) {
 			name:                     "removed security policy is sent as null",
 			state:                    testResourceAccessModel(t, types.StringValue(testSecurityPolicyID), nullAccessPolicySet(t)),
 			plan:                     testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t)),
-			apiEdge:                  groupEdge(testGroupID, testDefaultSecurityPolicyID, ""),
+			apiEdge:                  groupEdge(testStandaloneGroupID, testDefaultSecurityPolicyID, ""),
 			expectedSecurityPolicyID: nil,
 			expectedState:            testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t)),
 		},
@@ -324,7 +324,7 @@ func TestResourceAccessRead(t *testing.T) {
 	}{
 		{
 			name:                     "security policy changed outside terraform",
-			response:                 accessReadResponse(groupEdge(testGroupID, testDefaultSecurityPolicyID, "")),
+			response:                 accessReadResponse(groupEdge(testStandaloneGroupID, testDefaultSecurityPolicyID, "")),
 			expectedSecurityPolicyID: testDefaultSecurityPolicyID,
 		},
 		{
@@ -377,7 +377,7 @@ func TestResourceAccessDelete(t *testing.T) {
 	require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
 	require.Len(t, *requests, 1)
 	assert.Equal(t, testResourceID, requestVariable(t, (*requests)[0], "id"))
-	assert.Equal(t, []any{testGroupID}, requestVariable(t, (*requests)[0], "principalIds"))
+	assert.Equal(t, []any{testStandaloneGroupID}, requestVariable(t, (*requests)[0], "principalIds"))
 }
 
 func TestResourceAccessImportState(t *testing.T) {
@@ -393,7 +393,7 @@ func TestResourceAccessImportState(t *testing.T) {
 			expectedState: resourceAccessModel{
 				ID:               types.StringValue(testResourceAccessID),
 				ResourceID:       types.StringValue(testResourceID),
-				GroupID:          types.StringValue(testGroupID),
+				GroupID:          types.StringValue(testStandaloneGroupID),
 				SecurityPolicyID: types.StringValue(testSecurityPolicyID),
 				AccessPolicy:     accessPolicySet(t, "AUTO_LOCK", "AUTOMATIC", "1h"),
 			},
@@ -418,7 +418,7 @@ func TestResourceAccessImportState(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			res, _ := newMockedResourceAccess(t, accessReadResponse(
-				groupEdge(testGroupID, testSecurityPolicyID, `{"mode":"AUTO_LOCK","durationSeconds":3600}`),
+				groupEdge(testStandaloneGroupID, testSecurityPolicyID, `{"mode":"AUTO_LOCK","durationSeconds":3600}`),
 			))
 
 			resp := &resource.ImportStateResponse{State: nullStateOf(t, res)}
@@ -449,7 +449,7 @@ func TestResourceAccessMetadata(t *testing.T) {
 	res.Metadata(t.Context(), resource.MetadataRequest{}, metadataResp)
 	assert.Equal(t, TwingateResourceAccess, metadataResp.TypeName)
 
-	accessResource, ok := res.(*resourceAccess)
+	accessResource, ok := res.(*standaloneResourceAccess)
 	require.True(t, ok)
 
 	// no provider data yet: Configure must leave the resource untouched rather than panic
@@ -494,7 +494,7 @@ func TestResourceAccessCreateReportsFailures(t *testing.T) {
 			t.Parallel()
 
 			apiClient, _ := newRoutedMockedClient(t, c.defaultResponse, c.routes)
-			res := &resourceAccess{client: apiClient}
+			res := &standaloneResourceAccess{client: apiClient}
 
 			resp := &resource.CreateResponse{State: nullStateOf(t, res)}
 			res.Create(t.Context(), resource.CreateRequest{
@@ -517,7 +517,7 @@ func TestResourceAccessModifyPlanRejectsInlineDuplicate(t *testing.T) {
 	}{
 		{
 			name:        "the Resource grants the same Group inline",
-			declare:     [2]string{testResourceID, testGroupID},
+			declare:     [2]string{testResourceID, testStandaloneGroupID},
 			expectError: true,
 		},
 		{
@@ -526,7 +526,7 @@ func TestResourceAccessModifyPlanRejectsInlineDuplicate(t *testing.T) {
 		},
 		{
 			name:    "the same Group is granted inline on a different Resource",
-			declare: [2]string{"other-resource", testGroupID},
+			declare: [2]string{"other-resource", testStandaloneGroupID},
 		},
 		{
 			name: "no inline grants at all",
@@ -540,7 +540,7 @@ func TestResourceAccessModifyPlanRejectsInlineDuplicate(t *testing.T) {
 			registry := providerdata.NewAccessRegistry()
 			registry.DeclareInline(c.declare[0], c.declare[1])
 
-			res := &resourceAccess{accessRegistry: registry}
+			res := &standaloneResourceAccess{accessRegistry: registry}
 
 			resp := &resource.ModifyPlanResponse{}
 			res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{
@@ -556,7 +556,7 @@ func TestResourceAccessModifyPlanRejectsInlineDuplicate(t *testing.T) {
 			require.Len(t, resp.Diagnostics.Errors(), 1)
 			failure := resp.Diagnostics.Errors()[0]
 			assert.Equal(t, "Group is granted access twice", failure.Summary())
-			assert.Contains(t, failure.Detail(), testGroupID)
+			assert.Contains(t, failure.Detail(), testStandaloneGroupID)
 			assert.Contains(t, failure.Detail(), testResourceID)
 			assert.Contains(t, failure.Detail(), "Grant it in one place only")
 		})
@@ -569,14 +569,14 @@ func TestAccessRegistryIgnoresUnusableInput(t *testing.T) {
 	registry := providerdata.NewAccessRegistry()
 
 	// an empty id identifies nothing, so it must never be recorded or matched
-	registry.DeclareInline("", testGroupID)
+	registry.DeclareInline("", testStandaloneGroupID)
 	registry.DeclareInline(testResourceID, "")
 	registry.DeclareAuthoritative("", true)
 
-	assert.False(t, registry.DeclaredInline("", testGroupID))
+	assert.False(t, registry.DeclaredInline("", testStandaloneGroupID))
 	assert.False(t, registry.DeclaredInline(testResourceID, ""))
-	assert.False(t, registry.DeclaredInline(testResourceID, testGroupID))
-	assert.True(t, registry.Claim("", testGroupID), "an unusable claim cannot block anything")
+	assert.False(t, registry.DeclaredInline(testResourceID, testStandaloneGroupID))
+	assert.True(t, registry.Claim("", testStandaloneGroupID), "an unusable claim cannot block anything")
 	assert.True(t, registry.Claim(testResourceID, ""))
 
 	authoritative, known := registry.IsAuthoritative("")
@@ -590,10 +590,10 @@ func TestAccessRegistryIgnoresUnusableInput(t *testing.T) {
 	// a resource configured without provider data holds no registry at all
 	var absent *providerdata.AccessRegistry
 
-	absent.DeclareInline(testResourceID, testGroupID)
+	absent.DeclareInline(testResourceID, testStandaloneGroupID)
 	absent.DeclareAuthoritative(testResourceID, true)
-	assert.False(t, absent.DeclaredInline(testResourceID, testGroupID))
-	assert.True(t, absent.Claim(testResourceID, testGroupID))
+	assert.False(t, absent.DeclaredInline(testResourceID, testStandaloneGroupID))
+	assert.True(t, absent.Claim(testResourceID, testStandaloneGroupID))
 
 	authoritative, known = absent.IsAuthoritative(testResourceID)
 	assert.False(t, known)
@@ -606,7 +606,7 @@ func TestResourceAccessCreateRejectsDuplicateGrant(t *testing.T) {
 	// the first grant claims the pair; a second one for the same pair must fail
 	// before it reaches the API, however the two are interleaved
 	registry := providerdata.NewAccessRegistry()
-	require.True(t, registry.Claim(testResourceID, testGroupID))
+	require.True(t, registry.Claim(testResourceID, testStandaloneGroupID))
 
 	res, requests := newMockedResourceAccess(t, accessReadResponse())
 	res.accessRegistry = registry
@@ -628,10 +628,10 @@ func TestAccessRegistryClaimIsExclusive(t *testing.T) {
 
 	registry := providerdata.NewAccessRegistry()
 
-	assert.True(t, registry.Claim(testResourceID, testGroupID))
-	assert.False(t, registry.Claim(testResourceID, testGroupID), "the same pair must not be claimed twice")
+	assert.True(t, registry.Claim(testResourceID, testStandaloneGroupID))
+	assert.False(t, registry.Claim(testResourceID, testStandaloneGroupID), "the same pair must not be claimed twice")
 	assert.True(t, registry.Claim(testResourceID, "R3JvdXA6OTk="), "a different Group is a different claim")
-	assert.True(t, registry.Claim("other-resource", testGroupID), "a different Resource is a different claim")
+	assert.True(t, registry.Claim("other-resource", testStandaloneGroupID), "a different Resource is a different claim")
 }
 
 func TestResourceAccessModifyPlanRejectsAuthoritativeResource(t *testing.T) {
@@ -668,7 +668,7 @@ func TestResourceAccessModifyPlanRejectsAuthoritativeResource(t *testing.T) {
 				registry.DeclareAuthoritative(testResourceID, c.authoritative)
 			}
 
-			res := &resourceAccess{accessRegistry: registry}
+			res := &standaloneResourceAccess{accessRegistry: registry}
 
 			resp := &resource.ModifyPlanResponse{}
 			res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{
@@ -712,7 +712,7 @@ func TestResourceAccessCreateKeepsStateWhenReadBackFails(t *testing.T) {
 	var state resourceAccessModel
 	readStateInto(t, resp.State, &state)
 	assert.Equal(t, testResourceAccessID, state.ID.ValueString())
-	assert.Equal(t, testGroupID, state.GroupID.ValueString())
+	assert.Equal(t, testStandaloneGroupID, state.GroupID.ValueString())
 }
 
 func TestResourceAccessModifyPlanSkipsWhatItCannotJudge(t *testing.T) {
@@ -720,9 +720,9 @@ func TestResourceAccessModifyPlanSkipsWhatItCannotJudge(t *testing.T) {
 
 	registry := providerdata.NewAccessRegistry()
 	registry.DeclareAuthoritative(testResourceID, true)
-	registry.DeclareInline(testResourceID, testGroupID)
+	registry.DeclareInline(testResourceID, testStandaloneGroupID)
 
-	res := &resourceAccess{accessRegistry: registry}
+	res := &standaloneResourceAccess{accessRegistry: registry}
 	schema := resourceSchema(t, res)
 
 	t.Run("the grant is being destroyed", func(t *testing.T) {

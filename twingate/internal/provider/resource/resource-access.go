@@ -34,15 +34,15 @@ var (
 )
 
 var (
-	_ resource.Resource               = &resourceAccess{}
-	_ resource.ResourceWithModifyPlan = &resourceAccess{}
+	_ resource.Resource               = &standaloneResourceAccess{}
+	_ resource.ResourceWithModifyPlan = &standaloneResourceAccess{}
 )
 
 func NewResourceAccessResource() resource.Resource {
-	return &resourceAccess{}
+	return &standaloneResourceAccess{}
 }
 
-type resourceAccess struct {
+type standaloneResourceAccess struct {
 	client         *client.Client
 	accessRegistry *providerdata.AccessRegistry
 }
@@ -55,11 +55,11 @@ type resourceAccessModel struct {
 	AccessPolicy     types.Set    `tfsdk:"access_policy"`
 }
 
-func (r *resourceAccess) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *standaloneResourceAccess) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = TwingateResourceAccess
 }
 
-func (r *resourceAccess) Configure(_ context.Context, req resource.ConfigureRequest, _ *resource.ConfigureResponse) {
+func (r *standaloneResourceAccess) Configure(_ context.Context, req resource.ConfigureRequest, _ *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
 		return
 	}
@@ -83,7 +83,7 @@ func (r *resourceAccess) Configure(_ context.Context, req resource.ConfigureRequ
 // planned in the same run, which does not happen when the grant's resource_id comes
 // from a data source, a variable or another module's output rather than from a
 // twingate_resource in this configuration.
-func (r *resourceAccess) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+func (r *standaloneResourceAccess) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	// Nothing to check when the grant is being destroyed.
 	if req.Plan.Raw.IsNull() {
 		return
@@ -124,7 +124,7 @@ func (r *resourceAccess) ModifyPlan(ctx context.Context, req resource.ModifyPlan
 	)
 }
 
-func (r *resourceAccess) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *standaloneResourceAccess) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Grants a Group access to a Twingate Resource. Only `twingate_resource` is supported. The Resource should set `is_authoritative = false` and must not also declare the same Group in its own `access_group` block.",
 		Attributes: map[string]schema.Attribute{
@@ -160,7 +160,7 @@ func (r *resourceAccess) Schema(_ context.Context, _ resource.SchemaRequest, res
 	}
 }
 
-func (r *resourceAccess) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *standaloneResourceAccess) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resourceID, groupID, found := strings.Cut(req.ID, resourceAccessIDSeparator)
 	if !found || resourceID == "" || groupID == "" {
 		resp.Diagnostics.AddError("failed to import state", ErrInvalidResourceAccessImportID.Error())
@@ -198,7 +198,7 @@ func (r *resourceAccess) ImportState(ctx context.Context, req resource.ImportSta
 	})...)
 }
 
-func (r *resourceAccess) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *standaloneResourceAccess) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan resourceAccessModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -238,7 +238,7 @@ func (r *resourceAccess) Create(ctx context.Context, req resource.CreateRequest,
 // without this check Create would silently adopt that access, overwrite its policies
 // with this configuration's, and revoke it on destroy. The check is advisory: it
 // cannot close the window between this read and the mutation that follows.
-func (r *resourceAccess) accessAlreadyExists(ctx context.Context, plan *resourceAccessModel, diagnostics *diag.Diagnostics) bool {
+func (r *standaloneResourceAccess) accessAlreadyExists(ctx context.Context, plan *resourceAccessModel, diagnostics *diag.Diagnostics) bool {
 	res, err := r.client.ReadResourceFromAPI(ctx, plan.ResourceID.ValueString())
 	if err != nil {
 		if errors.Is(err, client.ErrGraphqlResultIsEmpty) {
@@ -263,7 +263,7 @@ func (r *resourceAccess) accessAlreadyExists(ctx context.Context, plan *resource
 	return true
 }
 
-func (r *resourceAccess) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *standaloneResourceAccess) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state resourceAccessModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -277,7 +277,7 @@ func (r *resourceAccess) Read(ctx context.Context, req resource.ReadRequest, res
 	r.helper(ctx, res, &state, &resp.State, &resp.Diagnostics, err, operationRead)
 }
 
-func (r *resourceAccess) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *standaloneResourceAccess) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan resourceAccessModel
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -289,7 +289,7 @@ func (r *resourceAccess) Update(ctx context.Context, req resource.UpdateRequest,
 	r.upsert(ctx, &plan, &resp.State, &resp.Diagnostics, operationUpdate)
 }
 
-func (r *resourceAccess) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *standaloneResourceAccess) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state resourceAccessModel
 
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -302,7 +302,7 @@ func (r *resourceAccess) Delete(ctx context.Context, req resource.DeleteRequest,
 	addErr(&resp.Diagnostics, err, operationDelete, TwingateResourceAccess)
 }
 
-func (r *resourceAccess) upsert(ctx context.Context, plan *resourceAccessModel, respState *tfsdk.State, diagnostics *diag.Diagnostics, operation string) {
+func (r *standaloneResourceAccess) upsert(ctx context.Context, plan *resourceAccessModel, respState *tfsdk.State, diagnostics *diag.Diagnostics, operation string) {
 	input, err := convertResourceAccessInput(plan)
 	if err != nil {
 		addErr(diagnostics, err, operation, TwingateResourceAccess)
@@ -355,14 +355,14 @@ func convertResourceAccessInput(plan *resourceAccessModel) ([]client.AccessInput
 		return nil, fmt.Errorf("failed to parse access_policy: %w", err)
 	}
 
-	return convertResourceAccess(nil, []model.AccessGroup{{
+	return client.NewAccessInputs(nil, []model.AccessGroup{{
 		GroupID:          plan.GroupID.ValueString(),
 		SecurityPolicyID: getOptionalString(plan.SecurityPolicyID),
 		AccessPolicy:     accessPolicy,
 	}}), nil
 }
 
-func (r *resourceAccess) helper(ctx context.Context, res *model.Resource, state *resourceAccessModel, respState *tfsdk.State, diagnostics *diag.Diagnostics, err error, operation string) {
+func (r *standaloneResourceAccess) helper(ctx context.Context, res *model.Resource, state *resourceAccessModel, respState *tfsdk.State, diagnostics *diag.Diagnostics, err error, operation string) {
 	var group *model.AccessGroup
 
 	if err == nil {

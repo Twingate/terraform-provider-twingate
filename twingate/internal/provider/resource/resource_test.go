@@ -18,23 +18,27 @@ func testResourceModel(t *testing.T) resourceModel {
 	t.Helper()
 
 	return resourceModel{
-		ID:                       types.StringUnknown(),
-		Name:                     types.StringValue(testResourceName),
-		Address:                  types.StringValue(testResourceAddress),
-		RemoteNetworkID:          types.StringValue(testRemoteNetworkID),
-		IsAuthoritative:          types.BoolNull(),
+		baseResourceModel: baseResourceModel{
+			accessModel: accessModel{
+				IsAuthoritative: types.BoolNull(),
+				AccessPolicy:    makeObjectsSetNull(t.Context(), accessPolicyAttributeTypes()),
+				GroupAccess:     makeObjectsSetNull(t.Context(), accessGroupAttributeTypes()),
+				ServiceAccess:   makeObjectsSetNull(t.Context(), accessServiceAccountAttributeTypes()),
+			},
+			ID:               types.StringUnknown(),
+			Name:             types.StringValue(testResourceName),
+			Address:          types.StringValue(testResourceAddress),
+			RemoteNetworkID:  types.StringValue(testRemoteNetworkID),
+			IsVisible:        types.BoolNull(),
+			Alias:            types.StringNull(),
+			SecurityPolicyID: types.StringNull(),
+			Tags:             types.MapNull(types.StringType),
+			TagsAll:          types.MapNull(types.StringType),
+		},
 		Protocols:                defaultProtocolsObject(),
-		AccessPolicy:             makeObjectsSetNull(t.Context(), accessPolicyAttributeTypes()),
-		GroupAccess:              makeObjectsSetNull(t.Context(), accessGroupAttributeTypes()),
-		ServiceAccess:            makeObjectsSetNull(t.Context(), accessServiceAccountAttributeTypes()),
 		IsActive:                 types.BoolValue(true),
-		IsVisible:                types.BoolNull(),
 		IsBrowserShortcutEnabled: types.BoolNull(),
-		Alias:                    types.StringNull(),
-		SecurityPolicyID:         types.StringNull(),
 		RoutingMode:              types.StringNull(),
-		Tags:                     types.MapNull(types.StringType),
-		TagsAll:                  types.MapNull(types.StringType),
 	}
 }
 
@@ -120,8 +124,8 @@ func TestCheckAuthoritativeAccessConflict(t *testing.T) {
 			t.Parallel()
 
 			err := checkAuthoritativeAccessConflict(
-				&resourceModel{GroupAccess: c.configured},
-				&model.Resource{ID: testResourceID, Name: testResourceName, GroupsAccess: c.apiGroups},
+				&resourceModel{baseResourceModel: baseResourceModel{accessModel: accessModel{GroupAccess: c.configured}}},
+				&model.Resource{BaseResource: model.BaseResource{ID: testResourceID, Name: testResourceName, GroupsAccess: c.apiGroups}},
 			)
 
 			if len(c.unlisted) == 0 {
@@ -156,18 +160,18 @@ func TestClaimInlineAccess(t *testing.T) {
 	}{
 		{
 			name:   "nothing else owns these Groups",
-			groups: []model.AccessGroup{{GroupID: testGroupID}, {GroupID: otherGroupID}},
+			groups: []model.AccessGroup{{GroupID: testStandaloneGroupID}, {GroupID: otherGroupID}},
 		},
 		{
 			name:        "a grant already owns one of them",
 			claimedBy:   [2]string{testResourceID, otherGroupID},
-			groups:      []model.AccessGroup{{GroupID: testGroupID}, {GroupID: otherGroupID}},
+			groups:      []model.AccessGroup{{GroupID: testStandaloneGroupID}, {GroupID: otherGroupID}},
 			expectError: true,
 		},
 		{
 			name:      "a grant owns the Group on a different Resource",
-			claimedBy: [2]string{"other-resource", testGroupID},
-			groups:    []model.AccessGroup{{GroupID: testGroupID}},
+			claimedBy: [2]string{"other-resource", testStandaloneGroupID},
+			groups:    []model.AccessGroup{{GroupID: testStandaloneGroupID}},
 		},
 	}
 
@@ -214,8 +218,8 @@ func TestDeclareInlineAccess(t *testing.T) {
 			name:                  "an authoritative Resource with two inline Groups",
 			id:                    types.StringValue(testResourceID),
 			isAuthoritative:       types.BoolValue(true),
-			groups:                makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testGroupID, types.StringNull()), makeTestAccessGroup(ctx, "R3JvdXA6OTk=", types.StringNull())),
-			expectedGroups:        []string{testGroupID, "R3JvdXA6OTk="},
+			groups:                makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testStandaloneGroupID, types.StringNull()), makeTestAccessGroup(ctx, "R3JvdXA6OTk=", types.StringNull())),
+			expectedGroups:        []string{testStandaloneGroupID, "R3JvdXA6OTk="},
 			expectAuthoritative:   true,
 			expectAuthoritativeOK: true,
 		},
@@ -239,7 +243,7 @@ func TestDeclareInlineAccess(t *testing.T) {
 			name:            "on create the id is not yet known",
 			id:              types.StringUnknown(),
 			isAuthoritative: types.BoolValue(true),
-			groups:          makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testGroupID, types.StringNull())),
+			groups:          makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testStandaloneGroupID, types.StringNull())),
 		},
 		{
 			name:       "the Resource is being destroyed",
@@ -290,14 +294,14 @@ func TestResourceUpdateRejectsGroupClaimedByAGrant(t *testing.T) {
 
 	// a twingate_resource_access already owns this grant in this run
 	registry := providerdata.NewAccessRegistry()
-	require.True(t, registry.Claim(testResourceID, testGroupID))
+	require.True(t, registry.Claim(testResourceID, testStandaloneGroupID))
 
 	// no client: the claim is checked before any request, so none may be made
 	res := &twingateResource{accessRegistry: registry}
 
 	plan := testResourceModel(t)
 	plan.ID = types.StringValue(testResourceID)
-	plan.GroupAccess = makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testGroupID, types.StringNull()))
+	plan.GroupAccess = makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testStandaloneGroupID, types.StringNull()))
 
 	state := testResourceModel(t)
 	state.ID = types.StringValue(testResourceID)
@@ -310,7 +314,7 @@ func TestResourceUpdateRejectsGroupClaimedByAGrant(t *testing.T) {
 
 	require.True(t, resp.Diagnostics.HasError())
 	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), ErrInlineAccessAlreadyGranted.Error())
-	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), testGroupID)
+	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), testStandaloneGroupID)
 }
 
 func TestResourceHelperReportsAuthoritativeConflict(t *testing.T) {
@@ -322,18 +326,20 @@ func TestResourceHelperReportsAuthoritativeConflict(t *testing.T) {
 
 	// the configuration lists one Group; the API reports a second one granted elsewhere
 	reference := testResourceModel(t)
-	reference.GroupAccess = makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testGroupID, types.StringNull()))
+	reference.GroupAccess = makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testStandaloneGroupID, types.StringNull()))
 
 	state := testResourceModel(t)
 	respState := stateOf(t, res, state)
 
 	apiResource := &model.Resource{
-		ID:              testResourceID,
-		Name:            testResourceName,
-		Address:         testResourceAddress,
-		RemoteNetworkID: testRemoteNetworkID,
+		BaseResource: model.BaseResource{
+			ID:              testResourceID,
+			Name:            testResourceName,
+			Address:         testResourceAddress,
+			RemoteNetworkID: testRemoteNetworkID,
+			GroupsAccess:    []model.AccessGroup{{GroupID: testStandaloneGroupID}, {GroupID: "R3JvdXA6OTk="}},
+		},
 		IsAuthoritative: true,
-		GroupsAccess:    []model.AccessGroup{{GroupID: testGroupID}, {GroupID: "R3JvdXA6OTk="}},
 	}
 
 	var diagnostics diag.Diagnostics
