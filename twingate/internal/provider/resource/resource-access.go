@@ -32,7 +32,10 @@ var (
 	ErrResourceAccessAlreadyExists   = errors.New("the Group already has access to the Resource")
 )
 
-var _ resource.Resource = &resourceAccessResource{}
+var (
+	_ resource.Resource               = &resourceAccessResource{}
+	_ resource.ResourceWithModifyPlan = &resourceAccessResource{}
+)
 
 func NewResourceAccessResource() resource.Resource {
 	return &resourceAccessResource{}
@@ -65,6 +68,12 @@ func (r *resourceAccessResource) Configure(_ context.Context, req resource.Confi
 	}
 
 	r.client = providerData.Client
+}
+
+// ModifyPlan suppresses `access_policy` drift when the config omits the block and
+// state holds only the API default values, which is what an import leaves behind.
+func (r *resourceAccessResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	suppressAccessPolicyDefaultDrift(ctx, req, resp)
 }
 
 func (r *resourceAccessResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {

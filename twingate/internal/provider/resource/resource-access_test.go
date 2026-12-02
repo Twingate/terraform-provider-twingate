@@ -9,6 +9,7 @@ import (
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,34 +37,14 @@ func newMockedResourceAccess(t *testing.T, readResponse string) (*resourceAccess
 }
 
 // newMockedResourceAccessForCreate answers the pre-create existence check with
-// beforeWrite and every later read with afterWrite, so a create can be exercised
-// without the existence check seeing the access the create is about to make.
+// beforeWrite and the read after the mutation with afterWrite, so a create can be
+// exercised without the existence check seeing the access the create is about to make.
 func newMockedResourceAccessForCreate(t *testing.T, beforeWrite, afterWrite string) (*resourceAccessResource, *[]string) {
 	t.Helper()
 
-	var (
-		requests []string
-		reads    int
-	)
+	apiClient, requests := newSequencedMockedClient(t, beforeWrite, resourceAccessMutationResponses[0].response, afterWrite)
 
-	apiClient := newHTTPMockedClient(t, func(body string) string {
-		requests = append(requests, body)
-
-		for _, route := range resourceAccessMutationResponses {
-			if strings.Contains(body, route.operation) {
-				return route.response
-			}
-		}
-
-		reads++
-		if reads == 1 {
-			return beforeWrite
-		}
-
-		return afterWrite
-	})
-
-	return &resourceAccessResource{client: apiClient}, &requests
+	return &resourceAccessResource{client: apiClient}, requests
 }
 
 func accessReadResponse(edges ...string) string {
@@ -584,4 +565,47 @@ func TestConvertResourceAccessInputRejectsBadInput(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "access_policy")
 	})
+}
+
+func TestResourceAccessModifyPlanSuppressesDefaultAccessPolicyDrift(t *testing.T) {
+	res := &resourceAccessResource{}
+
+	defaultPolicy := accessPolicySet(t, "MANUAL", "MANUAL", "")
+	customPolicy := accessPolicySet(t, "AUTO_LOCK", "AUTOMATIC", "30d")
+	nullPolicy := nullAccessPolicySet(t)
+
+	cases := []struct {
+		name     string
+		state    types.Set
+		expected types.Set
+	}{
+		{name: "default policy in state is kept", state: defaultPolicy, expected: defaultPolicy},
+		{name: "custom policy in state is removed", state: customPolicy, expected: nullPolicy},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			planModel := testResourceAccessModel(t, types.StringNull(), nullPolicy)
+			planModel.ID = types.StringValue(testResourceAccessID)
+
+			stateModel := planModel
+			stateModel.AccessPolicy = c.state
+
+			plan := planOf(t, res, planModel)
+			resp := &resource.ModifyPlanResponse{Plan: plan}
+
+			res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{
+				Config: tfsdk.Config{Schema: plan.Schema, Raw: plan.Raw},
+				Plan:   plan,
+				State:  stateOf(t, res, stateModel),
+			}, resp)
+
+			require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
+
+			var planned resourceAccessModel
+
+			require.False(t, resp.Plan.Get(t.Context(), &planned).HasError())
+			assert.True(t, c.expected.Equal(planned.AccessPolicy), "planned access_policy: %s", planned.AccessPolicy)
+		})
+	}
 }
