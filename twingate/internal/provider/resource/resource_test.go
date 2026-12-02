@@ -5,6 +5,7 @@ import (
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -280,4 +281,66 @@ func TestDeclareInlineAccess(t *testing.T) {
 			assert.Equal(t, c.expectAuthoritative, authoritative)
 		})
 	}
+}
+
+func TestResourceUpdateRejectsGroupClaimedByAGrant(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	// a twingate_resource_access already owns this grant in this run
+	registry := providerdata.NewAccessRegistry()
+	require.True(t, registry.Claim(testResourceID, testGroupID))
+
+	// no client: the claim is checked before any request, so none may be made
+	res := &twingateResource{accessRegistry: registry}
+
+	plan := testResourceModel(t)
+	plan.ID = types.StringValue(testResourceID)
+	plan.GroupAccess = makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testGroupID, types.StringNull()))
+
+	state := testResourceModel(t)
+	state.ID = types.StringValue(testResourceID)
+
+	resp := &resource.UpdateResponse{State: stateOf(t, res, state)}
+	res.Update(ctx, resource.UpdateRequest{
+		Plan:  planOf(t, res, plan),
+		State: stateOf(t, res, state),
+	}, resp)
+
+	require.True(t, resp.Diagnostics.HasError())
+	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), ErrInlineAccessAlreadyGranted.Error())
+	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), testGroupID)
+}
+
+func TestResourceHelperReportsAuthoritativeConflict(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	res := &twingateResource{}
+
+	// the configuration lists one Group; the API reports a second one granted elsewhere
+	reference := testResourceModel(t)
+	reference.GroupAccess = makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testGroupID, types.StringNull()))
+
+	state := testResourceModel(t)
+	respState := stateOf(t, res, state)
+
+	apiResource := &model.Resource{
+		ID:              testResourceID,
+		Name:            testResourceName,
+		Address:         testResourceAddress,
+		RemoteNetworkID: testRemoteNetworkID,
+		IsAuthoritative: true,
+		GroupsAccess:    []model.AccessGroup{{GroupID: testGroupID}, {GroupID: "R3JvdXA6OTk="}},
+	}
+
+	var diagnostics diag.Diagnostics
+
+	res.helper(ctx, apiResource, &state, &reference, &respState, &diagnostics, nil, operationUpdate)
+
+	require.True(t, diagnostics.HasError())
+	assert.Contains(t, diagnostics.Errors()[0].Detail(), ErrAuthoritativeAccessConflict.Error())
+	assert.Contains(t, diagnostics.Errors()[0].Detail(), "R3JvdXA6OTk=")
 }
