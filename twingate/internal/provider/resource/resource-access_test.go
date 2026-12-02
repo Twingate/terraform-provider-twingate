@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -608,4 +609,250 @@ func TestResourceAccessModifyPlanSuppressesDefaultAccessPolicyDrift(t *testing.T
 			assert.True(t, c.expected.Equal(planned.AccessPolicy), "planned access_policy: %s", planned.AccessPolicy)
 		})
 	}
+}
+
+func TestResourceAccessModifyPlanRejectsInlineDuplicate(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		declare     [2]string
+		expectError bool
+	}{
+		{
+			name:        "the Resource grants the same Group inline",
+			declare:     [2]string{testResourceID, testAccessGroupID},
+			expectError: true,
+		},
+		{
+			name:    "the Resource grants a different Group inline",
+			declare: [2]string{testResourceID, "R3JvdXA6OTk="},
+		},
+		{
+			name:    "the same Group is granted inline on a different Resource",
+			declare: [2]string{"other-resource", testAccessGroupID},
+		},
+		{
+			name: "no inline grants at all",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			registry := providerdata.NewAccessRegistry()
+			registry.DeclareInline(c.declare[0], c.declare[1])
+
+			res := &resourceAccessResource{accessRegistry: registry}
+
+			resp := &resource.ModifyPlanResponse{}
+			res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{
+				Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
+			}, resp)
+
+			if !c.expectError {
+				assert.Empty(t, resp.Diagnostics, resp.Diagnostics)
+
+				return
+			}
+
+			require.Len(t, resp.Diagnostics.Errors(), 1)
+			failure := resp.Diagnostics.Errors()[0]
+			assert.Equal(t, "Group is granted access twice", failure.Summary())
+			assert.Contains(t, failure.Detail(), testAccessGroupID)
+			assert.Contains(t, failure.Detail(), testResourceID)
+			assert.Contains(t, failure.Detail(), "Grant it in one place only")
+		})
+	}
+}
+
+func TestAccessRegistryIgnoresUnusableInput(t *testing.T) {
+	t.Parallel()
+
+	registry := providerdata.NewAccessRegistry()
+
+	// an empty id identifies nothing, so it must never be recorded or matched
+	registry.DeclareInline("", testAccessGroupID)
+	registry.DeclareInline(testResourceID, "")
+	registry.DeclareAuthoritative("", true)
+
+	assert.False(t, registry.DeclaredInline("", testAccessGroupID))
+	assert.False(t, registry.DeclaredInline(testResourceID, ""))
+	assert.False(t, registry.DeclaredInline(testResourceID, testAccessGroupID))
+	assert.True(t, registry.Claim("", testAccessGroupID), "an unusable claim cannot block anything")
+	assert.True(t, registry.Claim(testResourceID, ""))
+
+	authoritative, known := registry.IsAuthoritative("")
+	assert.False(t, known)
+	assert.False(t, authoritative)
+
+	authoritative, known = registry.IsAuthoritative(testResourceID)
+	assert.False(t, known, "declaring an empty id must not record anything")
+	assert.False(t, authoritative)
+
+	// a resource configured without provider data holds no registry at all
+	var absent *providerdata.AccessRegistry
+
+	absent.DeclareInline(testResourceID, testAccessGroupID)
+	absent.DeclareAuthoritative(testResourceID, true)
+	assert.False(t, absent.DeclaredInline(testResourceID, testAccessGroupID))
+	assert.True(t, absent.Claim(testResourceID, testAccessGroupID))
+
+	authoritative, known = absent.IsAuthoritative(testResourceID)
+	assert.False(t, known)
+	assert.False(t, authoritative)
+}
+
+func TestResourceAccessCreateRejectsDuplicateGrant(t *testing.T) {
+	t.Parallel()
+
+	// the first grant claims the pair; a second one for the same pair must fail
+	// before it reaches the API, however the two are interleaved
+	registry := providerdata.NewAccessRegistry()
+	require.True(t, registry.Claim(testResourceID, testAccessGroupID))
+
+	res, requests := newMockedResourceAccess(t, accessReadResponse())
+	res.accessRegistry = registry
+
+	resp := &resource.CreateResponse{State: nullStateOf(t, res)}
+	res.Create(t.Context(), resource.CreateRequest{
+		Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
+	}, resp)
+
+	require.True(t, resp.Diagnostics.HasError())
+	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), ErrResourceAccessDuplicateGrant.Error())
+	assert.Contains(t, resp.Diagnostics.Errors()[0].Detail(), testResourceAccessID)
+	// the claim is checked before any request, so nothing was read or written
+	assert.Empty(t, *requests)
+}
+
+func TestAccessRegistryClaimIsExclusive(t *testing.T) {
+	t.Parallel()
+
+	registry := providerdata.NewAccessRegistry()
+
+	assert.True(t, registry.Claim(testResourceID, testAccessGroupID))
+	assert.False(t, registry.Claim(testResourceID, testAccessGroupID), "the same pair must not be claimed twice")
+	assert.True(t, registry.Claim(testResourceID, "R3JvdXA6OTk="), "a different Group is a different claim")
+	assert.True(t, registry.Claim("other-resource", testAccessGroupID), "a different Resource is a different claim")
+}
+
+func TestResourceAccessModifyPlanRejectsAuthoritativeResource(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name          string
+		declare       bool
+		authoritative bool
+		expectError   bool
+	}{
+		{
+			name:          "the Resource revokes everything it does not list",
+			declare:       true,
+			authoritative: true,
+			expectError:   true,
+		},
+		{
+			name:          "the Resource leaves access granted elsewhere alone",
+			declare:       true,
+			authoritative: false,
+		},
+		{
+			name: "the Resource is not managed by this configuration",
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			registry := providerdata.NewAccessRegistry()
+			if c.declare {
+				registry.DeclareAuthoritative(testResourceID, c.authoritative)
+			}
+
+			res := &resourceAccessResource{accessRegistry: registry}
+
+			resp := &resource.ModifyPlanResponse{}
+			res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{
+				Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
+			}, resp)
+
+			if !c.expectError {
+				assert.Empty(t, resp.Diagnostics, resp.Diagnostics)
+
+				return
+			}
+
+			require.Len(t, resp.Diagnostics.Errors(), 1)
+			failure := resp.Diagnostics.Errors()[0]
+			assert.Equal(t, "Resource is authoritative", failure.Summary())
+			assert.Contains(t, failure.Detail(), testResourceID)
+			assert.Contains(t, failure.Detail(), "is_authoritative = false")
+		})
+	}
+}
+
+func TestResourceAccessCreateKeepsStateWhenReadBackFails(t *testing.T) {
+	// Not parallel: httpmock routes every mocked client through one global
+	// transport keyed by URL, so a responder registered by a parallel test
+	// answers this one's requests too.
+
+	// The grant mutation succeeds and the confirming read then does not show the
+	// Group, so the create reports a failure. The grant exists in Twingate either
+	// way, so state must record it rather than leave it untracked: the next apply
+	// would otherwise refuse to create it again and demand a manual import.
+	res, _ := newMockedResourceAccess(t, accessReadResponse())
+
+	resp := &resource.CreateResponse{State: nullStateOf(t, res)}
+	res.Create(t.Context(), resource.CreateRequest{
+		Plan: planOf(t, res, testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))),
+	}, resp)
+
+	require.True(t, resp.Diagnostics.HasError(), "the failed confirmation must still be reported")
+	require.False(t, resp.State.Raw.IsNull(), "the grant must be recorded despite the error")
+
+	var state resourceAccessModel
+	readStateInto(t, resp.State, &state)
+	assert.Equal(t, testResourceAccessID, state.ID.ValueString())
+	assert.Equal(t, testAccessGroupID, state.GroupID.ValueString())
+}
+
+func TestResourceAccessModifyPlanSkipsWhatItCannotJudge(t *testing.T) {
+	t.Parallel()
+
+	registry := providerdata.NewAccessRegistry()
+	registry.DeclareAuthoritative(testResourceID, true)
+	registry.DeclareInline(testResourceID, testAccessGroupID)
+
+	res := &resourceAccessResource{accessRegistry: registry}
+	schema := resourceSchema(t, res)
+
+	t.Run("the grant is being destroyed", func(t *testing.T) {
+		t.Parallel()
+
+		resp := &resource.ModifyPlanResponse{}
+		res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{
+			Plan: tfsdk.Plan{
+				Schema: schema,
+				Raw:    tftypes.NewValue(schema.Type().TerraformType(t.Context()), nil),
+			},
+		}, resp)
+
+		assert.Empty(t, resp.Diagnostics, "a grant on its way out conflicts with nothing")
+	})
+
+	t.Run("the ids are not known yet", func(t *testing.T) {
+		t.Parallel()
+
+		plan := testResourceAccessModel(t, types.StringNull(), nullAccessPolicySet(t))
+		plan.ResourceID = types.StringUnknown()
+		plan.GroupID = types.StringUnknown()
+
+		resp := &resource.ModifyPlanResponse{}
+		res.ModifyPlan(t.Context(), resource.ModifyPlanRequest{Plan: planOf(t, res, plan)}, resp)
+
+		assert.Empty(t, resp.Diagnostics, "nothing can be judged before the ids resolve")
+	})
 }

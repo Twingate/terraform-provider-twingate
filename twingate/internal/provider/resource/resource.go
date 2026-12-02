@@ -11,6 +11,7 @@ import (
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/client"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
+	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/utils"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	tfattr "github.com/hashicorp/terraform-plugin-framework/attr"
@@ -45,6 +46,8 @@ var (
 	ErrBypassRoutingWithWildcardAddress   = errors.New("Bypass Resources cannot have a wildcard address")
 	ErrBypassRoutingWithSecurityPolicy    = errors.New("Bypass Resources cannot have a security policy")
 	ErrBypassRoutingWithPortRestriction   = errors.New("Bypass Resources cannot have port restrictions")
+	ErrAuthoritativeAccessConflict        = errors.New("is_authoritative is true, so access_group must list every Group with access to the Resource, but some Groups have access and are not listed")
+	ErrInlineAccessAlreadyGranted         = errors.New("a twingate_resource_access already grants this Group access to this Resource. Grant it in one place only")
 )
 
 // Ensure the implementation satisfies the desired interfaces.
@@ -56,6 +59,8 @@ func NewResourceResource() resource.Resource {
 
 type twingateResource struct {
 	baseResource
+
+	accessRegistry *providerdata.AccessRegistry
 }
 
 type resourceModel struct {
@@ -69,6 +74,76 @@ type resourceModel struct {
 
 func (r *twingateResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = TwingateResource
+}
+
+func (r *twingateResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	r.baseResource.Configure(ctx, req, resp)
+
+	if providerData, ok := req.ProviderData.(*providerdata.ProviderData); ok {
+		r.accessRegistry = providerData.AccessRegistry
+	}
+}
+
+func (r *twingateResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	r.baseResource.ModifyPlan(ctx, req, resp)
+
+	r.declareInlineAccess(ctx, req, resp)
+}
+
+// claimInlineAccess takes ownership of the Groups this Resource grants inline, so a
+// twingate_resource_access applying in the same run cannot write the same grant. The
+// plan-time check already rejects that overlap, but it needs this Resource planned
+// first, which only a reference to its id guarantees. Claiming closes the gap when the
+// grant's resource_id is a literal or a variable, at the cost of reporting the conflict
+// during apply and on whichever of the two happens to write second.
+func (r *twingateResource) claimInlineAccess(resourceID string, groups []model.AccessGroup) error {
+	for _, access := range groups {
+		if !r.accessRegistry.Claim(resourceID, access.GroupID) {
+			return fmt.Errorf("%w: Group %s on Resource %s", ErrInlineAccessAlreadyGranted, access.GroupID, resourceID)
+		}
+	}
+
+	return nil
+}
+
+// declareInlineAccess records what a twingate_resource_access planned afterwards needs
+// to know about this Resource: every Group it grants through an access_group block, and
+// whether it is authoritative, meaning those blocks are the whole access list and any
+// other Group is revoked on the Resource's next update. Planning this Resource always
+// precedes planning any grant that references its id, so both are recorded by the time
+// the grant is planned.
+func (r *twingateResource) declareInlineAccess(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	// Nothing to declare when the Resource is being destroyed.
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var resourceID types.String
+
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.ID), &resourceID)...)
+
+	// On create the id is still unknown, so no grant can reference it yet.
+	if resourceID.IsNull() || resourceID.IsUnknown() {
+		return
+	}
+
+	var isAuthoritative types.Bool
+
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.IsAuthoritative), &isAuthoritative)...)
+	r.accessRegistry.DeclareAuthoritative(resourceID.ValueString(), convertAuthoritativeFlag(isAuthoritative))
+
+	var groupAccess types.Set
+
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(attr.AccessGroup), &groupAccess)...)
+
+	accessGroups, err := getGroupAccessAttribute(groupAccess)
+	if err != nil {
+		return
+	}
+
+	for _, access := range accessGroups {
+		r.accessRegistry.DeclareInline(resourceID.ValueString(), access.GroupID)
+	}
 }
 
 func (r *twingateResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -325,6 +400,15 @@ func (r *twingateResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
+	// The id is only known now, so this claim cannot be contested: a grant referencing
+	// it could not have run first. It is taken so that a grant applying later in this
+	// run finds the Group already owned.
+	if err := r.claimInlineAccess(resource.ID, resource.GroupsAccess); err != nil {
+		addErr(&resp.Diagnostics, err, operationCreate, TwingateResource)
+
+		return
+	}
+
 	if err = r.client.AddResourceAccess(ctx, resource.ID, client.NewAccessInputs(resource.ServiceAccounts, resource.GroupsAccess)); err != nil {
 		addErr(&resp.Diagnostics, err, operationCreate, TwingateResource)
 
@@ -565,6 +649,12 @@ func (r *twingateResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
+	if err := r.claimInlineAccess(plan.ID.ValueString(), input.GroupsAccess); err != nil {
+		addErr(&resp.Diagnostics, err, operationUpdate, TwingateResource)
+
+		return
+	}
+
 	input.ID = state.ID.ValueString()
 
 	if err := updateResourceAccess(ctx, r.client, input.ID, input.IsAuthoritative, plan.accessModel, state.accessModel, baseResourceAccess(input.BaseResource), r.readAccess(input.ID)); err != nil {
@@ -629,6 +719,14 @@ func (r *twingateResource) helper(ctx context.Context, resource *model.Resource,
 		resource.Protocols = model.DefaultProtocols()
 	}
 
+	if resource.IsAuthoritative && operation != operationRead {
+		if err := checkAuthoritativeAccessConflict(reference, resource); err != nil {
+			addErr(diagnostics, err, operation, TwingateResource)
+
+			return
+		}
+	}
+
 	setState(ctx, state, reference, resource, diagnostics)
 
 	if diagnostics.HasError() {
@@ -637,6 +735,41 @@ func (r *twingateResource) helper(ctx context.Context, resource *model.Resource,
 
 	// Set refreshed state
 	diagnostics.Append(respState.Set(ctx, state)...)
+}
+
+// checkAuthoritativeAccessConflict reports Groups the API returned that the
+// configuration does not list. With is_authoritative = true the access_group blocks
+// are the whole access list, so an extra Group means something else granted it: a
+// twingate_resource_access resource pointing at this Resource, or a change made
+// outside Terraform. Writing it into state would make the new state disagree with the
+// plan, which the framework reports as "Provider produced inconsistent result after
+// apply" and blames on the provider, so fail here with the actual cause instead.
+func checkAuthoritativeAccessConflict(reference *resourceModel, resource *model.Resource) error {
+	configured, err := getGroupAccessAttribute(reference.GroupAccess)
+	if err != nil {
+		return fmt.Errorf("failed to parse access_group: %w", err)
+	}
+
+	listed := make(map[string]bool, len(configured))
+
+	for _, access := range configured {
+		listed[access.GroupID] = true
+	}
+
+	var unlisted []string
+
+	for _, access := range resource.GroupsAccess {
+		if !listed[access.GroupID] {
+			unlisted = append(unlisted, access.GroupID)
+		}
+	}
+
+	if len(unlisted) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w. Resource %q (%s) does not list these Groups: %s. If a twingate_resource_access resource grants them, set is_authoritative = false on this Resource",
+		ErrAuthoritativeAccessConflict, resource.Name, resource.ID, strings.Join(unlisted, ", "))
 }
 
 func setState(ctx context.Context, state, reference *resourceModel, resource *model.Resource, diagnostics *diag.Diagnostics) {

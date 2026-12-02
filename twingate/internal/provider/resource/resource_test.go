@@ -3,7 +3,12 @@ package resource
 import (
 	"testing"
 
+	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
+	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -75,6 +80,208 @@ func TestConvertResourceTags(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, c.expected, converted.Tags)
+		})
+	}
+}
+
+func TestCheckAuthoritativeAccessConflict(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	cases := []struct {
+		name       string
+		configured types.Set
+		apiGroups  []model.AccessGroup
+		unlisted   []string
+	}{
+		{
+			name:       "every API group is configured",
+			configured: makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, "group-1", types.StringNull())),
+			apiGroups:  []model.AccessGroup{{GroupID: "group-1"}},
+		},
+		{
+			name:       "no access configured and none returned",
+			configured: makeObjectsSetNull(ctx, accessGroupAttributeTypes()),
+		},
+		{
+			name:       "a group granted elsewhere",
+			configured: makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, "group-1", types.StringNull())),
+			apiGroups:  []model.AccessGroup{{GroupID: "group-1"}, {GroupID: "group-2"}},
+			unlisted:   []string{"group-2"},
+		},
+		{
+			name:       "every group granted elsewhere",
+			configured: makeObjectsSetNull(ctx, accessGroupAttributeTypes()),
+			apiGroups:  []model.AccessGroup{{GroupID: "group-2"}, {GroupID: "group-3"}},
+			unlisted:   []string{"group-2", "group-3"},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := checkAuthoritativeAccessConflict(
+				&resourceModel{baseResourceModel: baseResourceModel{accessModel: accessModel{GroupAccess: c.configured}}},
+				&model.Resource{BaseResource: model.BaseResource{ID: testResourceID, Name: testResourceName, GroupsAccess: c.apiGroups}},
+			)
+
+			if len(c.unlisted) == 0 {
+				assert.NoError(t, err)
+
+				return
+			}
+
+			assert.ErrorIs(t, err, ErrAuthoritativeAccessConflict)
+
+			for _, groupID := range c.unlisted {
+				assert.Contains(t, err.Error(), groupID)
+			}
+
+			assert.Contains(t, err.Error(), "set is_authoritative = false")
+			assert.Contains(t, err.Error(), testResourceName)
+			assert.Contains(t, err.Error(), testResourceID)
+		})
+	}
+}
+
+func TestClaimInlineAccess(t *testing.T) {
+	t.Parallel()
+
+	const otherGroupID = "R3JvdXA6OTk="
+
+	cases := []struct {
+		name        string
+		claimedBy   [2]string
+		groups      []model.AccessGroup
+		expectError bool
+	}{
+		{
+			name:   "nothing else owns these Groups",
+			groups: []model.AccessGroup{{GroupID: testAccessGroupID}, {GroupID: otherGroupID}},
+		},
+		{
+			name:        "a grant already owns one of them",
+			claimedBy:   [2]string{testResourceID, otherGroupID},
+			groups:      []model.AccessGroup{{GroupID: testAccessGroupID}, {GroupID: otherGroupID}},
+			expectError: true,
+		},
+		{
+			name:      "a grant owns the Group on a different Resource",
+			claimedBy: [2]string{"other-resource", testAccessGroupID},
+			groups:    []model.AccessGroup{{GroupID: testAccessGroupID}},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			registry := providerdata.NewAccessRegistry()
+			if c.claimedBy[0] != "" {
+				require.True(t, registry.Claim(c.claimedBy[0], c.claimedBy[1]))
+			}
+
+			err := (&twingateResource{accessRegistry: registry}).claimInlineAccess(testResourceID, c.groups)
+
+			if !c.expectError {
+				assert.NoError(t, err)
+
+				return
+			}
+
+			assert.ErrorIs(t, err, ErrInlineAccessAlreadyGranted)
+			assert.Contains(t, err.Error(), otherGroupID)
+			assert.Contains(t, err.Error(), testResourceID)
+		})
+	}
+}
+
+func TestDeclareInlineAccess(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	cases := []struct {
+		name                  string
+		destroying            bool
+		id                    types.String
+		isAuthoritative       types.Bool
+		groups                types.Set
+		expectedGroups        []string
+		expectAuthoritative   bool
+		expectAuthoritativeOK bool
+	}{
+		{
+			name:                  "an authoritative Resource with two inline Groups",
+			id:                    types.StringValue(testResourceID),
+			isAuthoritative:       types.BoolValue(true),
+			groups:                makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testAccessGroupID, types.StringNull()), makeTestAccessGroup(ctx, "R3JvdXA6OTk=", types.StringNull())),
+			expectedGroups:        []string{testAccessGroupID, "R3JvdXA6OTk="},
+			expectAuthoritative:   true,
+			expectAuthoritativeOK: true,
+		},
+		{
+			name:                  "a non-authoritative Resource with no inline Groups",
+			id:                    types.StringValue(testResourceID),
+			isAuthoritative:       types.BoolValue(false),
+			groups:                makeObjectsSetNull(ctx, accessGroupAttributeTypes()),
+			expectAuthoritativeOK: true,
+		},
+		{
+			// Optional+Computed with no default, so an omitted value plans as unknown
+			name:                  "an unknown is_authoritative is treated as the default",
+			id:                    types.StringValue(testResourceID),
+			isAuthoritative:       types.BoolUnknown(),
+			groups:                makeObjectsSetNull(ctx, accessGroupAttributeTypes()),
+			expectAuthoritative:   true,
+			expectAuthoritativeOK: true,
+		},
+		{
+			name:            "on create the id is not yet known",
+			id:              types.StringUnknown(),
+			isAuthoritative: types.BoolValue(true),
+			groups:          makeTestAccessGroupSet(ctx, makeTestAccessGroup(ctx, testAccessGroupID, types.StringNull())),
+		},
+		{
+			name:       "the Resource is being destroyed",
+			destroying: true,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			registry := providerdata.NewAccessRegistry()
+			res := &twingateResource{accessRegistry: registry}
+
+			plan := tfsdk.Plan{Schema: resourceSchema(t, res)}
+			if c.destroying {
+				plan.Raw = tftypes.NewValue(plan.Schema.Type().TerraformType(ctx), nil)
+			} else {
+				model := testResourceModel(t)
+				model.ID = c.id
+				model.IsAuthoritative = c.isAuthoritative
+				model.GroupAccess = c.groups
+				plan = planOf(t, res, model)
+			}
+
+			resp := &resource.ModifyPlanResponse{}
+			res.declareInlineAccess(ctx, resource.ModifyPlanRequest{Plan: plan}, resp)
+
+			assert.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
+
+			for _, groupID := range c.expectedGroups {
+				assert.True(t, registry.DeclaredInline(testResourceID, groupID), "expected %s to be declared", groupID)
+			}
+
+			assert.False(t, registry.DeclaredInline(testResourceID, "R3JvdXA6bm90LWRlY2xhcmVk"))
+
+			authoritative, known := registry.IsAuthoritative(testResourceID)
+			assert.Equal(t, c.expectAuthoritativeOK, known)
+			assert.Equal(t, c.expectAuthoritative, authoritative)
 		})
 	}
 }
