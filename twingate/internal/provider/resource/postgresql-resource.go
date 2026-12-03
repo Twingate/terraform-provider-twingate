@@ -38,9 +38,6 @@ var (
 
 var gcpServiceAccountRegexp = regexp.MustCompile(`^.+` + regexp.QuoteMeta(model.GCPServiceAccountSuffix) + `$`)
 
-// gcpInstanceIDRegexp mirrors the API rule for a Cloud SQL instance ID.
-var gcpInstanceIDRegexp = regexp.MustCompile(`^[a-zA-Z0-9-]{1,98}$`)
-
 func NewPostgreSQLResourceResource() resource.Resource {
 	return &postgresqlResource{}
 }
@@ -264,17 +261,12 @@ func postgresqlGCPIAMAuth() schema.SingleNestedAttribute {
 				},
 			},
 			attr.ProjectID: schema.StringAttribute{
-				Optional: true,
-				Computed: true,
-				Description: "The ID of the Google Cloud project that contains the GCP database instance. " +
-					"When empty or omitted, the Gateway uses the project it runs in.",
+				Required:    true,
+				Description: "The ID of the Google Cloud project that contains the GCP database instance.",
 			},
 			attr.InstanceID: schema.StringAttribute{
 				Required:    true,
-				Description: "The ID of the GCP database instance. It must be 1 to 98 alphanumeric characters or hyphens.",
-				Validators: []validator.String{
-					stringvalidator.RegexMatches(gcpInstanceIDRegexp, "must be 1 to 98 alphanumeric characters or hyphens"),
-				},
+				Description: "The ID of the GCP database instance.",
 			},
 		},
 	}
@@ -428,81 +420,12 @@ func postgresqlAuthFromTerraform(ctx context.Context, auth postgresqlAuthModel, 
 
 		return model.PostgreSQLAuth{GCPIAM: &model.PostgreSQLGCPIAMAuth{
 			ImpersonateServiceAccount: gcpIAM.ImpersonateServiceAccount.ValueString(),
-			ProjectID:                 nonEmptyStringPointer(gcpIAM.ProjectID),
+			ProjectID:                 gcpIAM.ProjectID.ValueString(),
 			InstanceID:                gcpIAM.InstanceID.ValueString(),
 		}}, !gcpIAM.ImpersonateServiceAccount.IsUnknown()
 	}
 
 	return model.PostgreSQLAuth{}, false
-}
-
-// nonEmptyStringPointer returns nil for a null, unknown or empty string.
-func nonEmptyStringPointer(value types.String) *string {
-	if value.ValueString() == "" {
-		return nil
-	}
-
-	return value.ValueStringPointer()
-}
-
-// emptyProjectAccounts returns the service accounts of the GCP IAM auths that
-// set `project_id` to an empty string. Service accounts are unique within a
-// resource, so they identify the entry.
-func emptyProjectAccounts(ctx context.Context, auths types.Set) map[string]bool {
-	accounts := make(map[string]bool)
-
-	if auths.IsNull() || auths.IsUnknown() {
-		return accounts
-	}
-
-	var authModels []postgresqlAuthModel
-
-	if auths.ElementsAs(ctx, &authModels, false).HasError() {
-		return accounts
-	}
-
-	for _, auth := range authModels {
-		if auth.GCPIAM.IsNull() || auth.GCPIAM.IsUnknown() {
-			continue
-		}
-
-		var gcpIAM postgresqlGCPIAMAuthModel
-
-		if auth.GCPIAM.As(ctx, &gcpIAM, basetypes.ObjectAsOptions{}).HasError() {
-			continue
-		}
-
-		if !gcpIAM.ProjectID.IsNull() && !gcpIAM.ProjectID.IsUnknown() && gcpIAM.ProjectID.ValueString() == "" {
-			accounts[gcpIAM.ImpersonateServiceAccount.ValueString()] = true
-		}
-	}
-
-	return accounts
-}
-
-// keepEmptyProjects restores an explicitly empty `project_id` on the remote
-// auths. An empty value asks the Gateway to use its own project, exactly like
-// an omitted one, so the API answers with null or with the project it
-// resolved; the state must still hold the configured "".
-func keepEmptyProjects(ctx context.Context, prior types.Set, remote []model.PostgreSQLAuth) []model.PostgreSQLAuth {
-	accounts := emptyProjectAccounts(ctx, prior)
-	if len(accounts) == 0 {
-		return remote
-	}
-
-	res := make([]model.PostgreSQLAuth, 0, len(remote))
-
-	for _, auth := range remote {
-		if auth.GCPIAM != nil && accounts[auth.GCPIAM.ImpersonateServiceAccount] {
-			gcpIAM := *auth.GCPIAM
-			gcpIAM.ProjectID = new(string)
-			auth.GCPIAM = &gcpIAM
-		}
-
-		res = append(res, auth)
-	}
-
-	return res
 }
 
 func postgresqlAuthsFromTerraform(ctx context.Context, auths types.Set, diagnostics *diag.Diagnostics) []model.PostgreSQLAuth {
@@ -553,7 +476,7 @@ func postgresqlAuthObject(auth model.PostgreSQLAuth) (types.Object, diag.Diagnos
 	case auth.GCPIAM != nil:
 		obj, diags = types.ObjectValue(postgresqlGCPIAMAuthAttributeTypes, map[string]tfattr.Value{
 			attr.ImpersonateServiceAccount: types.StringValue(auth.GCPIAM.ImpersonateServiceAccount),
-			attr.ProjectID:                 types.StringPointerValue(auth.GCPIAM.ProjectID),
+			attr.ProjectID:                 types.StringValue(auth.GCPIAM.ProjectID),
 			attr.InstanceID:                types.StringValue(auth.GCPIAM.InstanceID),
 		})
 		attributes[attr.GCPIAM] = obj
@@ -792,7 +715,7 @@ func (r *postgresqlResource) helper(ctx context.Context, res *model.PostgreSQLRe
 	upstream, diags := postgresqlUpstreamObject(ctx, res.Upstream)
 	diagnostics.Append(diags...)
 
-	auths, diags := postgresqlAuthsToTerraform(keepEmptyProjects(ctx, state.Auths, res.Auths))
+	auths, diags := postgresqlAuthsToTerraform(res.Auths)
 	diagnostics.Append(diags...)
 
 	if diagnostics.HasError() {

@@ -133,7 +133,6 @@ func TestAccTwingatePostgreSQLResourceIAMAuths(t *testing.T) {
 		gatewayAddress string
 		auth           string
 		expected       map[string]string
-		importIgnore   []string
 	}{
 		{
 			name:           "aws_iam",
@@ -152,29 +151,6 @@ func TestAccTwingatePostgreSQLResourceIAMAuths(t *testing.T) {
 			expected: map[string]string{
 				attr.PathAttr(attr.GCPIAM, attr.ImpersonateServiceAccount): "viewer@proj.iam.gserviceaccount.com",
 				attr.PathAttr(attr.GCPIAM, attr.ProjectID):                 "acme-prod",
-				attr.PathAttr(attr.GCPIAM, attr.InstanceID):                "acme-db-prod",
-			},
-		},
-		{
-			// an empty project_id means the same as an omitted one and stays "" in state
-			name:           "gcp_iam with empty project",
-			gatewayAddress: "10.0.4.13:8443",
-			auth:           `{ gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com", project_id = "", instance_id = "acme-db-prod" } }`,
-			expected: map[string]string{
-				attr.PathAttr(attr.GCPIAM, attr.ImpersonateServiceAccount): "viewer@proj.iam.gserviceaccount.com",
-				attr.PathAttr(attr.GCPIAM, attr.ProjectID):                 "",
-				attr.PathAttr(attr.GCPIAM, attr.InstanceID):                "acme-db-prod",
-			},
-			// the API holds no project, so an import reads null where the config says ""
-			importIgnore: []string{attr.PathAttr(attr.Auths, "0", attr.GCPIAM, attr.ProjectID)},
-		},
-		{
-			// project_id is optional: the Gateway falls back to the project it runs in
-			name:           "gcp_iam without project",
-			gatewayAddress: "10.0.4.12:8443",
-			auth:           `{ gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com", instance_id = "acme-db-prod" } }`,
-			expected: map[string]string{
-				attr.PathAttr(attr.GCPIAM, attr.ImpersonateServiceAccount): "viewer@proj.iam.gserviceaccount.com",
 				attr.PathAttr(attr.GCPIAM, attr.InstanceID):                "acme-db-prod",
 			},
 		},
@@ -205,7 +181,7 @@ func TestAccTwingatePostgreSQLResourceIAMAuths(t *testing.T) {
 						sdk.TestCheckTypeSetElemNestedAttrs(setup.theResource, attr.Auths+".*", c.expected),
 					),
 				},
-				pgImportStep(setup.theResource, c.importIgnore...),
+				pgImportStep(setup.theResource),
 			))
 		})
 	}
@@ -213,13 +189,13 @@ func TestAccTwingatePostgreSQLResourceIAMAuths(t *testing.T) {
 
 // pgImportStep imports the resource and compares it with the applied state.
 // The extra attributes are left out of the comparison.
-func pgImportStep(theResource string, ignore ...string) sdk.TestStep {
+func pgImportStep(theResource string) sdk.TestStep {
 	return sdk.TestStep{
 		ResourceName:      theResource,
 		ImportState:       true,
 		ImportStateVerify: true,
 		// import brings in the API default access_policy, which the config does not declare
-		ImportStateVerifyIgnore: append([]string{attr.AccessPolicy}, ignore...),
+		ImportStateVerifyIgnore: []string{attr.AccessPolicy},
 	}
 }
 
@@ -407,7 +383,7 @@ func TestAccTwingatePostgreSQLResourceSameTypeAuths(t *testing.T) {
 			gatewayAddress: "10.0.4.11:8443",
 			auths: []string{
 				pgGCPIAMAuth,
-				`{ gcp_iam = { impersonate_service_account = "editor@proj.iam.gserviceaccount.com", instance_id = "acme-db-prod" } }`,
+				`{ gcp_iam = { impersonate_service_account = "editor@proj.iam.gserviceaccount.com", project_id = "acme-prod", instance_id = "acme-db-prod" } }`,
 				`{ gcp_iam = { impersonate_service_account = "viewer@other.iam.gserviceaccount.com", project_id = "acme-other", instance_id = "acme-db-other" } }`,
 			},
 			check: func(theResource string) sdk.TestCheckFunc {
@@ -554,23 +530,18 @@ func TestAccTwingatePostgreSQLResource_InvalidConfig(t *testing.T) {
 		},
 		{
 			name:        "GCP service account without suffix",
-			auths:       []string{`{ gcp_iam = { impersonate_service_account = "viewer@example.com", instance_id = "acme-db-prod" } }`},
+			auths:       []string{`{ gcp_iam = { impersonate_service_account = "viewer@example.com", project_id = "acme-prod", instance_id = "acme-db-prod" } }`},
 			expectedErr: regexp.MustCompile(`must end in`),
 		},
 		{
-			name:        "GCP instance ID with a colon",
-			auths:       []string{`{ gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com", instance_id = "test:cluster" } }`},
-			expectedErr: regexp.MustCompile(`alphanumeric characters or hyphens`),
-		},
-		{
-			name:        "empty GCP instance ID",
-			auths:       []string{`{ gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com", instance_id = "" } }`},
-			expectedErr: regexp.MustCompile(`alphanumeric characters or hyphens`),
-		},
-		{
 			name:        "GCP IAM auth without instance",
-			auths:       []string{`{ gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com" } }`},
+			auths:       []string{`{ gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com", project_id = "acme-prod" } }`},
 			expectedErr: regexp.MustCompile(`"instance_id" is required`),
+		},
+		{
+			name:        "GCP IAM auth without project",
+			auths:       []string{`{ gcp_iam = { impersonate_service_account = "viewer@proj.iam.gserviceaccount.com", instance_id = "acme-db-prod" } }`},
+			expectedErr: regexp.MustCompile(`"project_id" is required`),
 		},
 
 		{

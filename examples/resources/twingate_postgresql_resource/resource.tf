@@ -47,8 +47,7 @@ resource "twingate_postgresql_resource" "aws" {
   remote_network_id = twingate_remote_network.prod.id
 
   upstream = {
-    port     = 5432
-    tls_mode = "VERIFY_FULL"
+    port = 5432
   }
 
   auths = [
@@ -70,15 +69,14 @@ resource "twingate_postgresql_resource" "gcp" {
   remote_network_id = twingate_remote_network.prod.id
 
   upstream = {
-    port     = 5432
-    tls_mode = "VERIFY_FULL"
+    port = 5432
   }
 
   auths = [
     {
       gcp_iam = {
         impersonate_service_account = "viewer@proj.iam.gserviceaccount.com"
-        project_id                  = "acme-prod" # optional
+        project_id                  = "acme-prod"
         instance_id                 = "acme-db-prod"
       }
     },

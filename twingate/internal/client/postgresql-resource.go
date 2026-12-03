@@ -33,9 +33,9 @@ type PostgreSQLAWSIAMAuthInput struct {
 }
 
 type PostgreSQLGCPIAMAuthInput struct {
-	ImpersonateServiceAccount string  `json:"impersonateServiceAccount"`
-	ProjectID                 *string `json:"projectId"`
-	InstanceID                string  `json:"instanceId"`
+	ImpersonateServiceAccount string `json:"impersonateServiceAccount"`
+	ProjectID                 string `json:"projectId"`
+	InstanceID                string `json:"instanceId"`
 }
 
 // PostgreSQLAuthInput is a oneOf input: exactly one field is set and the

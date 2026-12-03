@@ -20,7 +20,7 @@ const postgreSQLAuthsJSON = `[
 	{"__typename": "PostgreSQLAWSIAMAuth", "user": "rds", "region": "us-east-1", "assumeRoleArn": "arn:aws:iam::123456789012:role/db"},
 	{"__typename": "PostgreSQLAWSIAMAuth", "user": "rds2", "region": "eu-west-1", "assumeRoleArn": ""},
 	{"__typename": "PostgreSQLGCPIAMAuth", "impersonateServiceAccount": "sa@proj.iam.gserviceaccount.com", "projectId": "acme-prod", "instanceId": "acme-db-prod"},
-	{"__typename": "PostgreSQLGCPIAMAuth", "impersonateServiceAccount": "sa2@proj.iam.gserviceaccount.com", "projectId": "", "instanceId": "acme-db-dev"},
+	{"__typename": "PostgreSQLGCPIAMAuth", "impersonateServiceAccount": "sa2@proj.iam.gserviceaccount.com", "projectId": null, "instanceId": "acme-db-dev"},
 	{"__typename": "PostgreSQLFutureAuth"}
 ]`
 
@@ -44,13 +44,13 @@ const postgreSQLEntity = `{
 
 func expectedPostgreSQLAuths() []model.PostgreSQLAuth {
 	roleARN := "arn:aws:iam::123456789012:role/db"
-	projectID := "acme-prod"
 
 	return []model.PostgreSQLAuth{
 		{Password: &model.PostgreSQLPasswordAuth{User: "viewer", Credential: "prod-viewer"}},
 		{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: "rds", Region: "us-east-1", AssumeRoleARN: &roleARN}},
 		{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: "rds2", Region: "eu-west-1"}},
-		{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa@proj.iam.gserviceaccount.com", ProjectID: &projectID, InstanceID: "acme-db-prod"}},
+		{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa@proj.iam.gserviceaccount.com", ProjectID: "acme-prod", InstanceID: "acme-db-prod"}},
+		// a null projectId reads as an empty project
 		{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa2@proj.iam.gserviceaccount.com", InstanceID: "acme-db-dev"}},
 	}
 }
@@ -79,7 +79,6 @@ func expectedPostgreSQLResource() *model.PostgreSQLResource {
 
 func postgreSQLInput() *model.PostgreSQLResource {
 	roleARN := "arn:aws:iam::123456789012:role/db"
-	projectID := "acme-prod"
 
 	return &model.PostgreSQLResource{
 		PAMResource: model.PAMResource{
@@ -97,22 +96,22 @@ func postgreSQLInput() *model.PostgreSQLResource {
 			{Password: &model.PostgreSQLPasswordAuth{User: "viewer", Credential: "prod-viewer"}},
 			{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: "rds", Region: "us-east-1", AssumeRoleARN: &roleARN}},
 			{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: "rds2", Region: "eu-west-1"}},
-			{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa@proj.iam.gserviceaccount.com", ProjectID: &projectID, InstanceID: "acme-db-prod"}},
-			{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa2@proj.iam.gserviceaccount.com", InstanceID: "acme-db-dev"}},
+			{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa@proj.iam.gserviceaccount.com", ProjectID: "acme-prod", InstanceID: "acme-db-prod"}},
+			{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: "sa2@proj.iam.gserviceaccount.com", ProjectID: "acme-dev", InstanceID: "acme-db-dev"}},
 			{}, // no method set - skipped
 		},
 	}
 }
 
 // expectedPostgreSQLAuthVariables is the `auths` variable the API receives for
-// postgreSQLInput: one key per entry, and a null assumeRoleArn or projectId when unset.
+// postgreSQLInput: one key per entry, and a null assumeRoleArn when unset.
 func expectedPostgreSQLAuthVariables() []any {
 	return []any{
 		map[string]any{"password": map[string]any{"user": "viewer", "credential": "prod-viewer"}},
 		map[string]any{"awsIam": map[string]any{"user": "rds", "region": "us-east-1", "assumeRoleArn": "arn:aws:iam::123456789012:role/db"}},
 		map[string]any{"awsIam": map[string]any{"user": "rds2", "region": "eu-west-1", "assumeRoleArn": nil}},
 		map[string]any{"gcpIam": map[string]any{"impersonateServiceAccount": "sa@proj.iam.gserviceaccount.com", "projectId": "acme-prod", "instanceId": "acme-db-prod"}},
-		map[string]any{"gcpIam": map[string]any{"impersonateServiceAccount": "sa2@proj.iam.gserviceaccount.com", "projectId": nil, "instanceId": "acme-db-dev"}},
+		map[string]any{"gcpIam": map[string]any{"impersonateServiceAccount": "sa2@proj.iam.gserviceaccount.com", "projectId": "acme-dev", "instanceId": "acme-db-dev"}},
 	}
 }
 

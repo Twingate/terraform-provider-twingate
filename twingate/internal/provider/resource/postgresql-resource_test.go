@@ -3,7 +3,6 @@ package resource
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
@@ -19,6 +18,7 @@ import (
 
 const (
 	testGCPServiceAccount = "viewer@proj.iam.gserviceaccount.com"
+	testGCPProjectID      = "acme-prod"
 	testGCPInstanceID     = "acme-db-prod"
 )
 
@@ -30,16 +30,12 @@ func awsIAMAuth(user string, roleARN *string) model.PostgreSQLAuth {
 	return model.PostgreSQLAuth{AWSIAM: &model.PostgreSQLAWSIAMAuth{User: user, Region: "us-east-1", AssumeRoleARN: roleARN}}
 }
 
-// gcpIAMAuth leaves the project unset: the Gateway then uses its own project.
 func gcpIAMAuth(serviceAccount string) model.PostgreSQLAuth {
-	return model.PostgreSQLAuth{GCPIAM: &model.PostgreSQLGCPIAMAuth{ImpersonateServiceAccount: serviceAccount, InstanceID: testGCPInstanceID}}
-}
-
-func gcpIAMAuthInProject(serviceAccount, projectID string) model.PostgreSQLAuth {
-	auth := gcpIAMAuth(serviceAccount)
-	auth.GCPIAM.ProjectID = &projectID
-
-	return auth
+	return model.PostgreSQLAuth{GCPIAM: &model.PostgreSQLGCPIAMAuth{
+		ImpersonateServiceAccount: serviceAccount,
+		ProjectID:                 testGCPProjectID,
+		InstanceID:                testGCPInstanceID,
+	}}
 }
 
 func authsSet(t *testing.T, auths ...model.PostgreSQLAuth) types.Set {
@@ -156,19 +152,6 @@ func validatePostgreSQLConfig(t *testing.T, config postgresqlResourceModel) []st
 	}
 
 	return summaries
-}
-
-func TestGCPInstanceIDRegexp(t *testing.T) {
-	valid := []string{"a", "acme-db-prod", "Acme-DB-1", "123", strings.Repeat("a", 98)}
-	invalid := []string{"", "test:cluster", "proj:region:instance", "acme_db", "acme db", "acme.db", strings.Repeat("a", 99)}
-
-	for _, id := range valid {
-		assert.True(t, gcpInstanceIDRegexp.MatchString(id), "expected %q to be valid", id)
-	}
-
-	for _, id := range invalid {
-		assert.False(t, gcpInstanceIDRegexp.MatchString(id), "expected %q to be invalid", id)
-	}
 }
 
 func TestPostgreSQLResourceValidateConfig(t *testing.T) {
@@ -368,7 +351,7 @@ func TestPostgreSQLResourceValidateConfig(t *testing.T) {
 			auths: func(t *testing.T) types.Set {
 				gcp := types.ObjectValueMust(postgresqlGCPIAMAuthAttributeTypes, map[string]tfattr.Value{
 					attr.ImpersonateServiceAccount: types.StringValue(testGCPServiceAccount),
-					attr.ProjectID:                 types.StringNull(),
+					attr.ProjectID:                 types.StringValue(testGCPProjectID),
 					attr.InstanceID:                types.StringValue(testGCPInstanceID),
 				})
 
@@ -423,7 +406,7 @@ func TestPostgreSQLAuthsRoundTrip(t *testing.T) {
 		awsIAMAuth("rds", &roleARN),
 		awsIAMAuth("rds2", nil),
 		gcpIAMAuth(testGCPServiceAccount),
-		gcpIAMAuthInProject("editor@proj.iam.gserviceaccount.com", "acme-prod"),
+		gcpIAMAuth("editor@proj.iam.gserviceaccount.com"),
 	}
 
 	var diagnostics diag.Diagnostics
@@ -448,24 +431,19 @@ func TestPostgreSQLStreamsFallBackToDefaults(t *testing.T) {
 }
 
 func postgreSQLEntityResponse(mutation, tlsMode string) string {
-	return postgreSQLEntityResponseWithProject(mutation, tlsMode, "null")
-}
-
-// postgreSQLEntityResponseWithProject takes the GCP IAM auth's projectId as raw JSON.
-func postgreSQLEntityResponseWithProject(mutation, tlsMode, projectJSON string) string {
 	return fmt.Sprintf(`{"data":{%q:{"ok":true,"error":null,"entity":{"id":%q,"name":%q,"address":{"value":%q},`+
 		`"remoteNetwork":{"id":%q},"gateway":{"id":%q},"isVisible":true,"alias":"","securityPolicy":null,`+
 		`"tags":[],"approvalMode":"","accessPolicy":null,"database":"orders","downstream":{"port":5432},`+
 		`"upstream":{"port":5432,"tlsMode":%q},"auths":[`+
 		`{"__typename":"PostgreSQLPasswordAuth","user":"viewer","credential":"cred-viewer"},`+
-		`{"__typename":"PostgreSQLGCPIAMAuth","impersonateServiceAccount":%q,"projectId":%s,"instanceId":%q}]}}}}`,
-		mutation, testResourceID, testResourceName, testResourceAddress, testRemoteNetworkID, testGatewayID, tlsMode, testGCPServiceAccount, projectJSON, testGCPInstanceID)
+		`{"__typename":"PostgreSQLGCPIAMAuth","impersonateServiceAccount":%q,"projectId":%q,"instanceId":%q}]}}}}`,
+		mutation, testResourceID, testResourceName, testResourceAddress, testRemoteNetworkID, testGatewayID, tlsMode, testGCPServiceAccount, testGCPProjectID, testGCPInstanceID)
 }
 
 func expectedAuthsVariable() []any {
 	return []any{
 		map[string]any{"password": map[string]any{"user": "viewer", "credential": "cred-viewer"}},
-		map[string]any{"gcpIam": map[string]any{"impersonateServiceAccount": testGCPServiceAccount, "projectId": nil, "instanceId": testGCPInstanceID}},
+		map[string]any{"gcpIam": map[string]any{"impersonateServiceAccount": testGCPServiceAccount, "projectId": testGCPProjectID, "instanceId": testGCPInstanceID}},
 	}
 }
 
@@ -491,99 +469,6 @@ func TestPostgreSQLResourceCreate(t *testing.T) {
 	assert.Equal(t, types.StringValue(testResourceID), state.ID)
 	assert.Equal(t, types.StringValue("orders"), state.Database)
 	assert.True(t, auths.Equal(state.Auths), "auths in state: %s", state.Auths)
-}
-
-// An empty project_id means the same as an omitted one: the API receives null,
-// and the state keeps the configured "" rather than the null the API returns.
-func TestPostgreSQLResourceCreateEmptyProjectID(t *testing.T) {
-	apiClient, requestBody := newMockedClient(t, postgreSQLEntityResponse("postgresqlResourceCreate", model.TLSClientModeVerifyFull))
-	res := &postgresqlResource{baseResource: baseResource{client: apiClient}}
-
-	auths := authsSet(t, passwordAuth("viewer"), gcpIAMAuthInProject(testGCPServiceAccount, ""))
-	plan := testPostgreSQLModel(t, auths, upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull)))
-
-	resp := &resource.CreateResponse{State: nullStateOf(t, res)}
-	res.Create(t.Context(), resource.CreateRequest{Plan: planOf(t, res, plan)}, resp)
-
-	require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
-	assert.ElementsMatch(t, expectedAuthsVariable(), requestVariable(t, *requestBody, "auths"))
-
-	var state postgresqlResourceModel
-
-	readStateInto(t, resp.State, &state)
-	assert.True(t, auths.Equal(state.Auths), "auths in state: %s", state.Auths)
-	assert.False(t, authsSet(t, passwordAuth("viewer"), gcpIAMAuth(testGCPServiceAccount)).Equal(state.Auths), "empty project_id became null")
-}
-
-// project_id is computed: when the config omits it, the plan holds an unknown
-// value and the state takes whatever the API reports, null or a resolved project.
-func TestPostgreSQLResourceCreateComputedProjectID(t *testing.T) {
-	unknownProject := types.ObjectValueMust(postgresqlGCPIAMAuthAttributeTypes, map[string]tfattr.Value{
-		attr.ImpersonateServiceAccount: types.StringValue(testGCPServiceAccount),
-		attr.ProjectID:                 types.StringUnknown(),
-		attr.InstanceID:                types.StringValue(testGCPInstanceID),
-	})
-
-	cases := []struct {
-		name     string
-		project  string
-		expected model.PostgreSQLAuth
-	}{
-		{name: "API reports no project", project: "null", expected: gcpIAMAuth(testGCPServiceAccount)},
-		{name: "API reports the resolved project", project: `"gateway-project"`, expected: gcpIAMAuthInProject(testGCPServiceAccount, "gateway-project")},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			apiClient, requestBody := newMockedClient(t, postgreSQLEntityResponseWithProject("postgresqlResourceCreate", model.TLSClientModeVerifyFull, c.project))
-			res := &postgresqlResource{baseResource: baseResource{client: apiClient}}
-
-			password, diags := postgresqlAuthObject(passwordAuth("viewer"))
-			require.False(t, diags.HasError(), diags)
-
-			auths := authsSetOf(t, password, authElement(t, nullPassword(), nullAWSIAM(), unknownProject))
-			plan := testPostgreSQLModel(t, auths, upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull)))
-
-			resp := &resource.CreateResponse{State: nullStateOf(t, res)}
-			res.Create(t.Context(), resource.CreateRequest{Plan: planOf(t, res, plan)}, resp)
-
-			require.False(t, resp.Diagnostics.HasError(), resp.Diagnostics)
-			assert.ElementsMatch(t, expectedAuthsVariable(), requestVariable(t, *requestBody, "auths"))
-
-			var state postgresqlResourceModel
-
-			readStateInto(t, resp.State, &state)
-
-			expected := authsSet(t, passwordAuth("viewer"), c.expected)
-			assert.True(t, expected.Equal(state.Auths), "auths in state: %s", state.Auths)
-		})
-	}
-}
-
-// An explicitly empty project_id stays "" in state whatever the API reports,
-// while entries that did not set it empty take the remote value.
-func TestKeepEmptyProjects(t *testing.T) {
-	remote := []model.PostgreSQLAuth{
-		passwordAuth("viewer"),
-		gcpIAMAuthInProject(testGCPServiceAccount, "gateway-project"),
-		gcpIAMAuthInProject("editor@proj.iam.gserviceaccount.com", "gateway-project"),
-	}
-
-	prior := authsSet(t,
-		passwordAuth("viewer"),
-		gcpIAMAuthInProject(testGCPServiceAccount, ""),
-		gcpIAMAuth("editor@proj.iam.gserviceaccount.com"),
-	)
-
-	expected := []model.PostgreSQLAuth{
-		passwordAuth("viewer"),
-		gcpIAMAuthInProject(testGCPServiceAccount, ""),
-		gcpIAMAuthInProject("editor@proj.iam.gserviceaccount.com", "gateway-project"),
-	}
-
-	assert.Equal(t, expected, keepEmptyProjects(t.Context(), prior, remote))
-	assert.Equal(t, remote, keepEmptyProjects(t.Context(), types.SetNull(prior.ElementType(t.Context())), remote))
-	assert.Equal(t, "gateway-project", *remote[1].GCPIAM.ProjectID, "the remote auths are not modified")
 }
 
 func TestPostgreSQLResourceUpdate(t *testing.T) {

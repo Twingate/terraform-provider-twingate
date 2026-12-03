@@ -62,8 +62,7 @@ resource "twingate_postgresql_resource" "aws" {
   remote_network_id = twingate_remote_network.prod.id
 
   upstream = {
-    port     = 5432
-    tls_mode = "VERIFY_FULL"
+    port = 5432
   }
 
   auths = [
@@ -85,15 +84,14 @@ resource "twingate_postgresql_resource" "gcp" {
   remote_network_id = twingate_remote_network.prod.id
 
   upstream = {
-    port     = 5432
-    tls_mode = "VERIFY_FULL"
+    port = 5432
   }
 
   auths = [
     {
       gcp_iam = {
         impersonate_service_account = "viewer@proj.iam.gserviceaccount.com"
-        project_id                  = "acme-prod" # optional
+        project_id                  = "acme-prod"
         instance_id                 = "acme-db-prod"
       }
     },
@@ -159,11 +157,8 @@ Optional:
 Required:
 
 - `impersonate_service_account` (String) The email of the GCP service account to impersonate before connecting. It must end in `.gserviceaccount.com`.
-- `instance_id` (String) The ID of the GCP database instance. It must be 1 to 98 alphanumeric characters or hyphens.
-
-Optional:
-
-- `project_id` (String) The ID of the Google Cloud project that contains the GCP database instance. When empty or omitted, the Gateway uses the project it runs in.
+- `instance_id` (String) The ID of the GCP database instance.
+- `project_id` (String) The ID of the Google Cloud project that contains the GCP database instance.
 
 
 <a id="nestedatt--auths--password"></a>

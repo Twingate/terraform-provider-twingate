@@ -73,9 +73,15 @@ func (a PostgreSQLAuth) ToModel() *model.PostgreSQLAuth {
 			AssumeRoleARN: optionalStringPointer(a.AWSIAMAuth.AssumeRoleArn),
 		}}
 	case postgreSQLGCPIAMAuthType:
+		// the API field is nullable: entries created before `project_id` became required hold no project
+		var projectID string
+		if a.GCPIAMAuth.ProjectID != nil {
+			projectID = *a.GCPIAMAuth.ProjectID
+		}
+
 		return &model.PostgreSQLAuth{GCPIAM: &model.PostgreSQLGCPIAMAuth{
 			ImpersonateServiceAccount: a.GCPIAMAuth.ImpersonateServiceAccount,
-			ProjectID:                 optionalStringPointer(a.GCPIAMAuth.ProjectID),
+			ProjectID:                 projectID,
 			InstanceID:                a.GCPIAMAuth.InstanceID,
 		}}
 	}

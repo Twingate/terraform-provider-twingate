@@ -32,9 +32,8 @@ type PostgreSQLAWSIAMAuth struct {
 
 type PostgreSQLGCPIAMAuth struct {
 	ImpersonateServiceAccount string
-	// ProjectID is nil when the Gateway should use the project it runs in.
-	ProjectID  *string
-	InstanceID string
+	ProjectID                 string
+	InstanceID                string
 }
 
 // PostgreSQLAuth holds exactly one of the three authentication methods.
