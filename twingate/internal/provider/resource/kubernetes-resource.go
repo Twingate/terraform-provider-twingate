@@ -152,6 +152,9 @@ func (r *kubernetesResource) Create(ctx context.Context, req resource.CreateRequ
 	pam.Address = address
 
 	k8sRes, err := r.client.CreateKubernetesResource(ctx, &model.KubernetesResource{PAMResource: pam})
+	if err == nil {
+		err = r.registerCreatedAccess(k8sRes.BaseResource, convertAuthoritativeFlag(plan.IsAuthoritative))
+	}
 
 	r.helper(ctx, k8sRes, &plan, &resp.State, &resp.Diagnostics, err, operationCreate)
 }
@@ -220,6 +223,12 @@ func (r *kubernetesResource) Update(ctx context.Context, req resource.UpdateRequ
 
 	pam, err := convertPAMResource(&plan.pamResourceModel)
 	if err != nil {
+		addErr(&resp.Diagnostics, err, operationUpdate, TwingateKubernetesResource)
+
+		return
+	}
+
+	if err := r.claimInlineAccess(state.ID.ValueString(), pam.GroupsAccess); err != nil {
 		addErr(&resp.Diagnostics, err, operationUpdate, TwingateKubernetesResource)
 
 		return
