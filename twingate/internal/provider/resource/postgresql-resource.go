@@ -608,6 +608,9 @@ func (r *postgresqlResource) Create(ctx context.Context, req resource.CreateRequ
 	}
 
 	res, err := r.client.CreatePostgreSQLResource(ctx, input)
+	if err == nil {
+		err = r.registerCreatedAccess(res.BaseResource, convertAuthoritativeFlag(plan.IsAuthoritative))
+	}
 
 	r.helper(ctx, res, &plan, &resp.State, &resp.Diagnostics, err, operationCreate)
 }
@@ -642,6 +645,12 @@ func (r *postgresqlResource) Update(ctx context.Context, req resource.UpdateRequ
 	}
 
 	input.ID = state.ID.ValueString()
+
+	if err := r.claimInlineAccess(input.ID, input.GroupsAccess); err != nil {
+		addErr(&resp.Diagnostics, err, operationUpdate, TwingatePostgreSQLResource)
+
+		return
+	}
 
 	if err := updateResourceAccess(ctx, r.client, input.ID, convertAuthoritativeFlag(plan.IsAuthoritative), plan.accessModel, state.accessModel, baseResourceAccess(input.BaseResource), r.readAccess(input.ID)); err != nil {
 		addErr(&resp.Diagnostics, err, operationUpdate, TwingatePostgreSQLResource)
