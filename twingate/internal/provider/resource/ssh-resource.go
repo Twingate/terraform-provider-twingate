@@ -192,6 +192,9 @@ func (r *sshResource) Create(ctx context.Context, req resource.CreateRequest, re
 		Downstream:  downstream,
 		Upstream:    upstream,
 	})
+	if err == nil {
+		err = r.registerCreatedAccess(sshRes.BaseResource, convertAuthoritativeFlag(plan.IsAuthoritative))
+	}
 
 	r.helper(ctx, sshRes, &plan, &resp.State, &resp.Diagnostics, err, operationCreate)
 }
@@ -232,6 +235,12 @@ func (r *sshResource) Update(ctx context.Context, req resource.UpdateRequest, re
 
 	downstream, upstream := sshResourcePorts(ctx, &plan, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if err := r.claimInlineAccess(state.ID.ValueString(), pam.GroupsAccess); err != nil {
+		addErr(&resp.Diagnostics, err, operationUpdate, TwingateSSHResource)
+
 		return
 	}
 

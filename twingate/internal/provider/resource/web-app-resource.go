@@ -250,6 +250,9 @@ func (r *webAppResource) Create(ctx context.Context, req resource.CreateRequest,
 	}
 
 	webAppRes, err := r.client.CreateWebAppResource(ctx, input)
+	if err == nil {
+		err = r.registerCreatedAccess(webAppRes.BaseResource, convertAuthoritativeFlag(plan.IsAuthoritative))
+	}
 
 	r.helper(ctx, webAppRes, &plan, &resp.State, &resp.Diagnostics, err, operationCreate)
 }
@@ -287,6 +290,12 @@ func (r *webAppResource) Update(ctx context.Context, req resource.UpdateRequest,
 	}
 
 	input.ID = state.ID.ValueString()
+
+	if err := r.claimInlineAccess(input.ID, input.GroupsAccess); err != nil {
+		addErr(&resp.Diagnostics, err, operationUpdate, TwingateWebAppResource)
+
+		return
+	}
 
 	if err := updateResourceAccess(ctx, r.client, input.ID, convertAuthoritativeFlag(plan.IsAuthoritative), plan.accessModel, state.accessModel, baseResourceAccess(input.BaseResource), r.readAccess(input.ID)); err != nil {
 		addErr(&resp.Diagnostics, err, operationUpdate, TwingateWebAppResource)
