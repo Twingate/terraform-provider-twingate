@@ -12,23 +12,12 @@ resource "google_project_service" "iam" {
 
 # --- Service account for Vault VM ---
 
+# A dedicated account with no roles, so the VM doesn't fall back to the default
+# compute service account (Editor). Vault needs no GCP permissions in this example.
 resource "google_service_account" "vault" {
   account_id   = "demo-https-vault"
   display_name = "Demo HTTPS Vault"
   depends_on   = [google_project_service.iam]
-}
-
-# Vault needs these permissions to verify GCE instance identity for GCP auth
-resource "google_project_iam_member" "vault_compute_viewer" {
-  project = var.project_id
-  role    = "roles/compute.viewer"
-  member  = "serviceAccount:${google_service_account.vault.email}"
-}
-
-resource "google_project_iam_member" "vault_sa_viewer" {
-  project = var.project_id
-  role    = "roles/iam.serviceAccountViewer"
-  member  = "serviceAccount:${google_service_account.vault.email}"
 }
 
 # --- Static IP for Vault VM ---

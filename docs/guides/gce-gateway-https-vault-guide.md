@@ -145,7 +145,6 @@ resource "vault_pki_secret_backend_role" "gateway" {
   allow_any_name = true
   key_usage      = ["DigitalSignature", "KeyEncipherment"]
   ext_key_usage  = ["ServerAuth"]
-  generate_lease = true
 }
 ```
 
