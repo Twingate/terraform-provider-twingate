@@ -6,7 +6,7 @@ resource "vault_pki_secret_backend_cert" "gateway" {
   # Replace this with a wildcard to cover multiple aliases
   # For example: ["*.example.com"]
   alt_names = [var.resource_alias]
-  ttl       = "8736h" # ~364 days (must fit within the 1-year root CA)
+  ttl       = "8760h" # 1 year, truncated to the root CA's expiry
 
   # Reissue the certificate whenever the root CA is replaced
   lifecycle {

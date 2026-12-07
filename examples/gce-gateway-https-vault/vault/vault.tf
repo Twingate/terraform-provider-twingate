@@ -116,5 +116,6 @@ resource "google_compute_instance" "vault" {
     disk_name      = "demo-https-vault-data"
   })
 
-  depends_on = [google_project_service.compute]
+  # No external IP: wait for Cloud NAT so the startup script can download packages
+  depends_on = [google_project_service.compute, google_compute_router_nat.main]
 }

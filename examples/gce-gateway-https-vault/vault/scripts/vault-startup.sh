@@ -5,42 +5,34 @@ export DEBIAN_FRONTEND=noninteractive
 
 # --- Format and mount the persistent data disk ---
 DATA_DISK="/dev/disk/by-id/google-${disk_name}"
-MOUNT_POINT="/opt/vault/data"
+# Vault storage and the init output (unseal key + root token) both live on this
+# disk, so a replacement VM picks up the existing Vault instead of starting over.
+MOUNT_POINT="/opt/vault/persist"
+STORAGE_DIR="$MOUNT_POINT/data"
+INIT_FILE="$MOUNT_POINT/init-output.json"
 
 if ! blkid "$DATA_DISK"; then
   mkfs.ext4 -m 0 -F -E lazy_itable_init=0,lazy_journal_init=0 "$DATA_DISK"
 fi
 
 mkdir -p "$MOUNT_POINT"
-mount -o discard,defaults "$DATA_DISK" "$MOUNT_POINT"
+# GCE reruns this script on every boot, when fstab has already mounted the disk
+if ! mountpoint -q "$MOUNT_POINT"; then
+  mount -o discard,defaults "$DATA_DISK" "$MOUNT_POINT"
+fi
+mkdir -p "$STORAGE_DIR"
 
 # Persist mount across reboots
 if ! grep -q "${disk_name}" /etc/fstab; then
   echo "$DATA_DISK $MOUNT_POINT ext4 discard,defaults,nofail 0 2" >> /etc/fstab
 fi
 
-# Detect stale data from a previous VM instance and wipe it.
-# The persistent disk survives terraform destroy/apply cycles, but a new VM
-# needs a fresh Vault initialization.
-INSTANCE_ID=$(curl -sf -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/id || echo "unknown")
-INSTANCE_MARKER="$MOUNT_POINT/.vault-instance-id"
-
-if [ -f "$INSTANCE_MARKER" ]; then
-  OLD_ID=$(cat "$INSTANCE_MARKER")
-  if [ "$OLD_ID" != "$INSTANCE_ID" ]; then
-    echo "Detected stale Vault data from previous VM (old=$OLD_ID, new=$INSTANCE_ID). Wiping data..."
-    find "$${MOUNT_POINT:?}" -mindepth 1 -delete
-    rm -f /opt/vault/init-output.json
-  fi
-fi
-
-echo "$INSTANCE_ID" > "$INSTANCE_MARKER"
-
 # --- Install Vault ---
 apt-get update -y
 apt-get install -y curl gnupg lsb-release software-properties-common
 
-curl -fsSL https://apt.releases.hashicorp.com/gpg | gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
+# --batch --yes: overwrite the keyring on later boots without prompting
+curl -fsSL https://apt.releases.hashicorp.com/gpg | gpg --batch --yes --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
 echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" \
   > /etc/apt/sources.list.d/hashicorp.list
 
@@ -66,7 +58,7 @@ cat > /etc/vault.d/vault.hcl <<'EOF'
 ui = true
 
 storage "file" {
-  path = "/opt/vault/data"
+  path = "/opt/vault/persist/data"
 }
 
 listener "tcp" {
@@ -86,8 +78,6 @@ systemctl start vault
 export VAULT_ADDR="https://127.0.0.1:8200"
 export VAULT_SKIP_VERIFY=true
 export PATH="/usr/bin:$PATH"
-
-INIT_FILE="/opt/vault/init-output.json"
 
 echo "Waiting for Vault to start..."
 VAULT_READY=false
