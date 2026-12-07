@@ -6,10 +6,16 @@ BINARY_URL="https://github.com/Twingate/gateway/releases/latest/download/gateway
 
 mkdir -p "$GATEWAY_DIR"
 
-# Write the Vault CA cert from instance metadata so the Gateway can verify Vault's TLS certificate
+# Write TLS cert and key from instance metadata
 curl -sf -H "Metadata-Flavor: Google" \
-  http://metadata.google.internal/computeMetadata/v1/instance/attributes/vault-ca-cert \
-  > /etc/ssl/vault-ca.crt
+  http://metadata.google.internal/computeMetadata/v1/instance/attributes/tls-cert \
+  > "$GATEWAY_DIR/tls.crt"
+
+curl -sf -H "Metadata-Flavor: Google" \
+  http://metadata.google.internal/computeMetadata/v1/instance/attributes/tls-key \
+  > "$GATEWAY_DIR/tls.key"
+
+chmod 600 "$GATEWAY_DIR/tls.key"
 
 # Write config.yaml from metadata
 curl -sf -H "Metadata-Flavor: Google" \

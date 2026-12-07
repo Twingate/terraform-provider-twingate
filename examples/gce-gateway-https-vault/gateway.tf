@@ -1,3 +1,19 @@
+resource "vault_pki_secret_backend_cert" "gateway" {
+  backend = vault_mount.pki.path
+  name    = vault_pki_secret_backend_role.gateway.name
+
+  common_name = "demo-gateway"
+  # Replace this with a wildcard to cover multiple aliases
+  # For example: ["*.example.com"]
+  alt_names = [var.resource_alias]
+  ttl       = "8736h" # ~364 days (must fit within the 1-year root CA)
+
+  # Reissue the certificate whenever the root CA is replaced
+  lifecycle {
+    replace_triggered_by = [vault_pki_secret_backend_root_cert.root]
+  }
+}
+
 locals {
   gateway_port = 8443
 
@@ -5,23 +21,13 @@ locals {
     twingate_network = var.tg_network
     twingate_host    = var.tg_url
     port             = local.gateway_port
-
-    vault_address   = "https://${data.terraform_remote_state.vault.outputs.vault_internal_ip}:8200"
-    vault_pki_mount = vault_mount.pki.path
-    vault_pki_role  = vault_pki_secret_backend_role.gateway.name
-    vault_gcp_mount = vault_auth_backend.gcp.path
-    vault_gcp_role  = vault_gcp_auth_backend_role.gateway.role
   })
 
   gateway_metadata = {
-    vault-ca-cert  = data.terraform_remote_state.vault.outputs.vault_tls_cert
+    tls-cert       = vault_pki_secret_backend_cert.gateway.certificate
+    tls-key        = vault_pki_secret_backend_cert.gateway.private_key
     gateway-config = local.gateway_config
   }
-}
-
-resource "google_service_account" "gateway" {
-  account_id   = "demo-https-vault-gateway"
-  display_name = "Demo HTTPS Vault Gateway"
 }
 
 resource "google_compute_address" "gateway" {
@@ -51,17 +57,9 @@ resource "google_compute_instance" "gateway" {
 
   tags = ["iap-ssh"]
 
-  service_account {
-    email  = google_service_account.gateway.email
-    scopes = ["cloud-platform"]
-  }
-
   metadata = local.gateway_metadata
 
   metadata_startup_script = file("${path.module}/scripts/gateway-startup.sh")
-
-  # The Gateway signs certificates through the PKI role, so the root CA must exist first
-  depends_on = [vault_pki_secret_backend_root_cert.root]
 
   lifecycle {
     replace_triggered_by = [terraform_data.gateway_metadata]
