@@ -125,12 +125,23 @@ resource "local_file" "x509_ca_cert" {
 }
 ```
 
-A role defines which certificates Vault can issue from this CA:
+A role defines which certificates Vault can issue from this CA. The issuer configuration caps leaf certificates at the root CA's expiry, so the Gateway certificate can be reissued at any point in the CA's lifetime. Pinning the role to that issuer keeps new certificates on the current root during CA rotation, when Vault briefly holds both roots and keeps the old one as its default:
 
 ```terraform
+resource "vault_pki_secret_backend_issuer" "root" {
+  backend                 = vault_mount.pki.path
+  issuer_ref              = vault_pki_secret_backend_root_cert.root.issuer_id
+  leaf_not_after_behavior = "truncate"
+
+  lifecycle {
+    replace_triggered_by = [vault_pki_secret_backend_root_cert.root]
+  }
+}
+
 resource "vault_pki_secret_backend_role" "gateway" {
   backend        = vault_mount.pki.path
   name           = "gateway"
+  issuer_ref     = vault_pki_secret_backend_issuer.root.issuer_id
   allow_any_name = true
   key_usage      = ["DigitalSignature", "KeyEncipherment"]
   ext_key_usage  = ["ServerAuth"]
@@ -147,7 +158,7 @@ resource "vault_pki_secret_backend_cert" "gateway" {
 
   common_name = "demo-gateway"
   alt_names   = [var.resource_alias]
-  ttl         = "8736h" # ~364 days (must fit within the 1-year root CA)
+  ttl         = "8760h" # 1 year, truncated to the root CA's expiry
 
   # Reissue the certificate whenever the root CA is replaced
   lifecycle {

@@ -54,7 +54,7 @@ After Vault starts (~60 s), SSH in to get the root token:
 
 ```bash
 gcloud compute ssh demo-https-vault-server --zone us-central1-a --tunnel-through-iap -- \
-  "sudo cat /opt/vault/init-output.json" | jq -r .root_token
+  "sudo cat /opt/vault/persist/init-output.json" | jq -r .root_token
 ```
 
 ### 2. Deploy the root module
