@@ -96,7 +96,7 @@ provider "acme" {
 
 ## Requesting the certificate
 
-The certificate covers `*.<domain>`, and the Resource alias is `httpbin.<domain>`. The alias does not need a public DNS record because the Twingate Client resolves it. The only record written to the zone is the temporary `_acme-challenge` TXT record.
+The certificate covers `*.<domain>`, and the Resource alias is `httpbin.<domain>`. The alias does not need a public DNS record because the Twingate Client resolves it. The only record Terraform writes to the zone is the temporary `_acme-challenge` TXT record.
 
 ```terraform
 locals {

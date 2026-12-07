@@ -1,4 +1,4 @@
-# GCE Gateway + HTTPS Resource (Public CA Certificates)
+# GCE Gateway + HTTPS Resource (Let's Encrypt Certificates)
 
 This example deploys a Twingate Gateway, Connector, and [httpbin](https://github.com/mccutchen/go-httpbin)
 test Web App on GCE, using a wildcard certificate issued by [Let's Encrypt](https://letsencrypt.org/).
@@ -40,8 +40,7 @@ terraform apply
 ```
 
 Set `domain` to a name under your Cloud DNS zone. The certificate covers `*.<domain>`, and the
-Twingate Resource alias is `httpbin.<domain>`. The alias does not need a public DNS record: the
-Twingate Client resolves it. The only record written to the zone is the temporary
+Twingate Resource alias is `httpbin.<domain>`. The Twingate client will resolve the alias so it doesn't need its own public DNS record. The only record Terraform writes to the zone is the temporary
 `_acme-challenge` TXT record.
 
 See `variables.tf` for the full list of inputs.
