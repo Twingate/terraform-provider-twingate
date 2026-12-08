@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,13 +32,54 @@ const (
 func newMockedClient(t *testing.T, responseBody string) (*client.Client, *string) {
 	t.Helper()
 
+	var requestBody string
+
+	apiClient := newHTTPMockedClient(t, func(body string) string {
+		requestBody = body
+
+		return responseBody
+	})
+
+	return apiClient, &requestBody
+}
+
+// mockRoute matches a request body containing operation and answers with response.
+type mockRoute struct {
+	operation string
+	response  string
+}
+
+// newRoutedMockedClient answers each request with the first matching route, or with
+// defaultResponse when none match. Routes are ordered rather than a map so that a
+// body matching more than one of them always picks the same response.
+func newRoutedMockedClient(t *testing.T, defaultResponse string, routes []mockRoute) (*client.Client, *[]string) {
+	t.Helper()
+
+	var requests []string
+
+	apiClient := newHTTPMockedClient(t, func(body string) string {
+		requests = append(requests, body)
+
+		for _, route := range routes {
+			if strings.Contains(body, route.operation) {
+				return route.response
+			}
+		}
+
+		return defaultResponse
+	})
+
+	return apiClient, &requests
+}
+
+func newHTTPMockedClient(t *testing.T, respond func(body string) string) *client.Client {
+	t.Helper()
+
 	apiClient := client.NewClient(t.Context(), "https://test.twindev.com", "xxxx",
 		time.Second, 0, client.DefaultAgent, "test", client.CacheOptions{})
 
 	httpmock.ActivateNonDefault(apiClient.HTTPClient)
 	t.Cleanup(httpmock.DeactivateAndReset)
-
-	var requestBody string
 
 	httpmock.RegisterResponder(http.MethodPost, apiClient.GraphqlServerURL, func(req *http.Request) (*http.Response, error) {
 		raw, err := io.ReadAll(req.Body)
@@ -45,12 +87,44 @@ func newMockedClient(t *testing.T, responseBody string) (*client.Client, *string
 			return nil, err
 		}
 
-		requestBody = string(raw)
-
-		return httpmock.NewStringResponse(http.StatusOK, responseBody), nil
+		return httpmock.NewStringResponse(http.StatusOK, respond(string(raw))), nil
 	})
 
-	return apiClient, &requestBody
+	return apiClient
+}
+
+// newSequencedMockedClient returns an API client served by httpmock that answers
+// successive requests with successive responses. The returned pointer captures
+// every request body in order; a request beyond the last response fails the test.
+func newSequencedMockedClient(t *testing.T, responses ...string) (*client.Client, *[]string) {
+	t.Helper()
+
+	apiClient := client.NewClient(t.Context(), "https://test.twindev.com", "xxxx",
+		time.Second, 0, client.DefaultAgent, "test", client.CacheOptions{})
+
+	httpmock.ActivateNonDefault(apiClient.HTTPClient)
+	t.Cleanup(httpmock.DeactivateAndReset)
+
+	var requestBodies []string
+
+	httpmock.RegisterResponder(http.MethodPost, apiClient.GraphqlServerURL, func(req *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+
+		requestBodies = append(requestBodies, string(raw))
+
+		if len(requestBodies) > len(responses) {
+			t.Errorf("unexpected request #%d: %s", len(requestBodies), raw)
+
+			return httpmock.NewStringResponse(http.StatusInternalServerError, ""), nil
+		}
+
+		return httpmock.NewStringResponse(http.StatusOK, responses[len(requestBodies)-1]), nil
+	})
+
+	return apiClient, &requestBodies
 }
 
 // plannedTagsAll is the `tags_all` value ModifyPlan computes for the given `tags`
