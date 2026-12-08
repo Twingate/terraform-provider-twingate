@@ -43,7 +43,7 @@ resource "google_privateca_ca_pool" "gateway" {
 
     baseline_values {
       ca_options {
-        is_ca = false
+        non_ca = true
       }
       key_usage {
         base_key_usage {
