@@ -19,6 +19,7 @@ X.509 TLS certificate.
   ```bash
   gcloud auth login
   gcloud auth application-default login
+  gcloud config set project "your-gcp-project" # Match project_id in terraform.tfvars
   ```
 
 ## Usage
