@@ -84,7 +84,6 @@ func (r *kubernetesResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Computed:    true,
 				Description: "The address of the Kubernetes Resource (IP or FQDN).",
 				Validators: []validator.String{
-					customvalidator.Address(),
 					customvalidator.HasValueWhenBoolEquals(path.Root(attr.InCluster), true, defaultKubernetesAddress),
 				},
 				PlanModifiers: []planmodifier.String{
