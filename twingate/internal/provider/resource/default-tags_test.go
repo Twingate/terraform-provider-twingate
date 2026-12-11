@@ -84,7 +84,42 @@ func gatewayResourceCases() []gatewayResourceCase {
 			},
 			entityExtra: `,"upstream":{"port":8080,"tlsMode":"NONE"},"downstream":{"port":80,"tlsMode":"NONE"},"requestHeaderRewrites":[]`,
 		},
+		{
+			name:        TwingatePostgreSQLResource,
+			newResource: NewPostgreSQLResourceResource,
+			readQuery:   "resource",
+			createQuery: "postgresqlResourceCreate",
+			requiredAttrs: map[string]tftypes.Value{
+				attr.Name:            tftypes.NewValue(tftypes.String, "pg"),
+				attr.Address:         tftypes.NewValue(tftypes.String, "db.internal"),
+				attr.GatewayID:       tftypes.NewValue(tftypes.String, "gw-1"),
+				attr.RemoteNetworkID: tftypes.NewValue(tftypes.String, "rn-1"),
+				attr.Database:        tftypes.NewValue(tftypes.String, model.DefaultPostgreSQLDatabase),
+				attr.Auths:           postgresqlPasswordAuthsValue("viewer", "prod-viewer"),
+			},
+			entityExtra: `,"database":"postgres","downstream":{"port":5432},"upstream":{"port":5432,"tlsMode":"VERIFY_FULL"},` +
+				`"auths":[{"__typename":"PostgreSQLPasswordAuth","user":"viewer","credential":"prod-viewer"}]`,
+		},
 	}
+}
+
+// postgresqlPasswordAuthsValue is an `auths` set holding one password entry.
+func postgresqlPasswordAuthsValue(user, credential string) tftypes.Value {
+	passwordType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{attr.User: tftypes.String, attr.Credential: tftypes.String}}
+	awsType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{attr.User: tftypes.String, attr.Region: tftypes.String, attr.AssumeRoleARN: tftypes.String}}
+	gcpType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{attr.ImpersonateServiceAccount: tftypes.String, attr.ProjectID: tftypes.String, attr.InstanceID: tftypes.String}}
+	authType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{attr.Password: passwordType, attr.AWSIAM: awsType, attr.GCPIAM: gcpType}}
+
+	return tftypes.NewValue(tftypes.Set{ElementType: authType}, []tftypes.Value{
+		tftypes.NewValue(authType, map[string]tftypes.Value{
+			attr.Password: tftypes.NewValue(passwordType, map[string]tftypes.Value{
+				attr.User:       tftypes.NewValue(tftypes.String, user),
+				attr.Credential: tftypes.NewValue(tftypes.String, credential),
+			}),
+			attr.AWSIAM: tftypes.NewValue(awsType, nil),
+			attr.GCPIAM: tftypes.NewValue(gcpType, nil),
+		}),
+	})
 }
 
 // networkResourceCase is twingate_resource. It plans and imports tags the same way

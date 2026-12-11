@@ -348,6 +348,8 @@ func pamModelOf(t *testing.T, model any) *pamResourceModel {
 		return &typed.pamResourceModel
 	case *webAppResourceModel:
 		return &typed.pamResourceModel
+	case *postgresqlResourceModel:
+		return &typed.pamResourceModel
 	}
 
 	require.FailNow(t, "not a PAM resource model", "%T", model)
@@ -430,6 +432,25 @@ func pamResourceCases() []pamResourceCase {
 				t.Helper()
 
 				return webAppEntityResponse(t, mutation("webAppResource", create), nil, nil)
+			},
+		},
+		{
+			name: TwingatePostgreSQLResource,
+			newResource: func(apiClient *client.Client) resource.ResourceWithImportState {
+				return &postgresqlResource{baseResource: baseResource{client: apiClient}}
+			},
+			newModel: func(t *testing.T) any {
+				t.Helper()
+
+				plan := testPostgreSQLModel(t,
+					authsSet(t, passwordAuth("viewer"), gcpIAMAuth(testGCPServiceAccount)),
+					upstreamObject(t, model.DefaultPostgreSQLPort, types.StringValue(model.TLSClientModeVerifyFull)))
+
+				return &plan
+			},
+			emptyModel: func() any { return &postgresqlResourceModel{} },
+			entityResponse: func(_ *testing.T, create bool) string {
+				return postgreSQLEntityResponse(mutation("postgresqlResource", create), model.TLSClientModeVerifyFull)
 			},
 		},
 	}
