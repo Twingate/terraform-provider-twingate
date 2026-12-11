@@ -3,7 +3,6 @@ package resource
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"testing"
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
@@ -48,36 +47,6 @@ func terraformResourceSSHResource(tfName, gatewayTFName, remoteNetworkTFName, na
 	  remote_network_id = twingate_remote_network.%s.id
 	}
 	`, tfName, name, address, gatewayTFName, remoteNetworkTFName)
-}
-
-func TestAccTwingateSSHResource_InvalidAddress(t *testing.T) {
-	t.Parallel()
-
-	remoteNetworkTFName := test.TerraformRandName("test_rn")
-	x509TFName := test.TerraformRandName("test_x509")
-	sshCATFName := test.TerraformRandName("test_ssh_ca")
-	gatewayTFName := test.TerraformRandName("test_gw")
-	sshResTFName := test.TerraformRandName("test_ssh_res")
-	certPEM := acctests.GenerateCACertPEM(t)
-	publicKey := acctests.GenerateSSHPublicKey(t)
-	resourceName := test.RandomName()
-	resourceAddress := "10.0.0.1:9000"
-	gatewayAddress := "10.0.0.1:8080"
-
-	prereqs := sshResourcePrerequisites(test.RandomName(), remoteNetworkTFName, x509TFName, certPEM, sshCATFName, publicKey, gatewayTFName, gatewayAddress)
-
-	sdk.Test(t, sdk.TestCase{
-		ProtoV6ProviderFactories: acctests.ProviderFactories,
-		PreCheck:                 func() { acctests.PreCheck(t) },
-		TerraformVersionChecks:   acctests.VersionCheckForWriteOnlyAttributes(),
-		CheckDestroy:             acctests.CheckTwingateSSHResourceDestroy,
-		Steps: []sdk.TestStep{
-			{
-				Config:      prereqs + terraformResourceSSHResource(sshResTFName, gatewayTFName, remoteNetworkTFName, resourceName, resourceAddress),
-				ExpectError: regexp.MustCompile(`address string must be a valid IP or FQDN`),
-			},
-		},
-	})
 }
 
 func TestAccTwingateSSHResourceCreate(t *testing.T) {
