@@ -2,7 +2,7 @@ module github.com/Twingate/terraform-provider-twingate/upgrader
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/hashicorp/hcl/v2 v2.25.0
