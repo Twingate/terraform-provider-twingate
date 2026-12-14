@@ -295,7 +295,8 @@ func (t Twingate) Configure(ctx context.Context, request provider.ConfigureReque
 			Network:     network,
 			URL:         url,
 		},
-		DefaultTags: getDefaultTags(config.DefaultTags),
+		DefaultTags:    getDefaultTags(config.DefaultTags),
+		AccessRegistry: providerdata.NewAccessRegistry(),
 	}
 
 	response.DataSourceData = providerData
@@ -527,6 +528,7 @@ func (t Twingate) Resources(ctx context.Context) []func() resource.Resource {
 		twingateResource.NewServiceKeyResource,
 		twingateResource.NewUserResource,
 		twingateResource.NewResourceResource,
+		twingateResource.NewResourceAccessResource,
 		twingateResource.NewDNSFilteringProfile,
 		twingateResource.NewX509CertificateAuthorityResource,
 		twingateResource.NewSSHCertificateAuthorityResource,

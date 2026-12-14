@@ -202,6 +202,10 @@ func TerraformResource(name string) string {
 	return ResourceName(resource.TwingateResource, name)
 }
 
+func TerraformResourceAccess(name string) string {
+	return ResourceName(resource.TwingateResourceAccess, name)
+}
+
 func TerraformRemoteNetwork(name string) string {
 	return ResourceName(resource.TwingateRemoteNetwork, name)
 }
@@ -547,6 +551,38 @@ func CheckTwingateGroupDestroy(s *terraform.State) error {
 		group, _ := providerClient.ReadGroup(context.Background(), groupID)
 		if group != nil {
 			return fmt.Errorf("%w with ID %s", ErrResourceStillPresent, groupID)
+		}
+	}
+
+	return nil
+}
+
+func CheckTwingateResourceAccessDestroy(s *terraform.State) error {
+	for _, resourceState := range s.RootModule().Resources {
+		if resourceState.Type != resource.TwingateResourceAccess {
+			continue
+		}
+
+		// Read past the cache: this has to observe the revoke that just happened,
+		// not a snapshot taken before it.
+		res, err := providerClient.ReadResourceFromAPI(context.Background(), resourceState.Primary.Attributes[attr.ResourceID])
+		if err != nil {
+			if errors.Is(err, client.ErrGraphqlResultIsEmpty) {
+				// the Resource itself is gone, so the access went with it
+				continue
+			}
+
+			return fmt.Errorf("failed to read resource %s: %w", resourceState.Primary.Attributes[attr.ResourceID], err)
+		}
+
+		if res == nil {
+			continue
+		}
+
+		for _, access := range res.GroupsAccess {
+			if access.GroupID == resourceState.Primary.Attributes[attr.GroupID] {
+				return fmt.Errorf("%w with ID %s", ErrResourceStillPresent, resourceState.Primary.ID)
+			}
 		}
 	}
 

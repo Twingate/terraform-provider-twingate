@@ -45,6 +45,8 @@ var (
 	ErrBypassRoutingWithWildcardAddress   = errors.New("Bypass Resources cannot have a wildcard address")
 	ErrBypassRoutingWithSecurityPolicy    = errors.New("Bypass Resources cannot have a security policy")
 	ErrBypassRoutingWithPortRestriction   = errors.New("Bypass Resources cannot have port restrictions")
+	ErrAuthoritativeAccessConflict        = errors.New("is_authoritative is true, so access_group must list every Group with access to the Resource, but some Groups have access and are not listed")
+	ErrInlineAccessAlreadyGranted         = errors.New("a twingate_resource_access already grants this Group access to this Resource. Grant it in one place only")
 )
 
 // Ensure the implementation satisfies the desired interfaces.
@@ -325,6 +327,12 @@ func (r *twingateResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
+	if err := r.registerCreatedAccess(resource.BaseResource, input.IsAuthoritative); err != nil {
+		addErr(&resp.Diagnostics, err, operationCreate, TwingateResource)
+
+		return
+	}
+
 	if err = r.client.AddResourceAccess(ctx, resource.ID, client.NewAccessInputs(resource.ServiceAccounts, resource.GroupsAccess)); err != nil {
 		addErr(&resp.Diagnostics, err, operationCreate, TwingateResource)
 
@@ -565,6 +573,12 @@ func (r *twingateResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
+	if err := r.claimInlineAccess(plan.ID.ValueString(), input.GroupsAccess); err != nil {
+		addErr(&resp.Diagnostics, err, operationUpdate, TwingateResource)
+
+		return
+	}
+
 	input.ID = state.ID.ValueString()
 
 	if err := updateResourceAccess(ctx, r.client, input.ID, input.IsAuthoritative, plan.accessModel, state.accessModel, baseResourceAccess(input.BaseResource), r.readAccess(input.ID)); err != nil {
@@ -629,6 +643,14 @@ func (r *twingateResource) helper(ctx context.Context, resource *model.Resource,
 		resource.Protocols = model.DefaultProtocols()
 	}
 
+	if resource.IsAuthoritative && operation != operationRead {
+		if err := checkAuthoritativeAccessConflict(reference, resource); err != nil {
+			addErr(diagnostics, err, operation, TwingateResource)
+
+			return
+		}
+	}
+
 	setState(ctx, state, reference, resource, diagnostics)
 
 	if diagnostics.HasError() {
@@ -637,6 +659,41 @@ func (r *twingateResource) helper(ctx context.Context, resource *model.Resource,
 
 	// Set refreshed state
 	diagnostics.Append(respState.Set(ctx, state)...)
+}
+
+// checkAuthoritativeAccessConflict reports Groups the API returned that the
+// configuration does not list. With is_authoritative = true the access_group blocks
+// are the whole access list, so an extra Group means something else granted it: a
+// twingate_resource_access resource pointing at this Resource, or a change made
+// outside Terraform. Writing it into state would make the new state disagree with the
+// plan, which the framework reports as "Provider produced inconsistent result after
+// apply" and blames on the provider, so fail here with the actual cause instead.
+func checkAuthoritativeAccessConflict(reference *resourceModel, resource *model.Resource) error {
+	configured, err := getGroupAccessAttribute(reference.GroupAccess)
+	if err != nil {
+		return fmt.Errorf("failed to parse access_group: %w", err)
+	}
+
+	listed := make(map[string]bool, len(configured))
+
+	for _, access := range configured {
+		listed[access.GroupID] = true
+	}
+
+	var unlisted []string
+
+	for _, access := range resource.GroupsAccess {
+		if !listed[access.GroupID] {
+			unlisted = append(unlisted, access.GroupID)
+		}
+	}
+
+	if len(unlisted) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w. Resource %q (%s) does not list these Groups: %s. If a twingate_resource_access resource grants them, set is_authoritative = false on this Resource",
+		ErrAuthoritativeAccessConflict, resource.Name, resource.ID, strings.Join(unlisted, ", "))
 }
 
 func setState(ctx context.Context, state, reference *resourceModel, resource *model.Resource, diagnostics *diag.Diagnostics) {

@@ -524,25 +524,33 @@ func getServiceAccountAccessAttribute(list types.Set) []string {
 }
 
 func checkGlobalID(val string) error {
-	const expectedTokens = 2
-
-	data, err := base64.StdEncoding.DecodeString(val)
+	name, err := globalIDType(val)
 	if err != nil {
-		return ErrWrongGlobalID
+		return err
 	}
-
-	tokens := strings.Split(string(data), ":")
-	if len(tokens) != expectedTokens {
-		return ErrWrongGlobalID
-	}
-
-	name := tokens[0]
 
 	if name != "Group" && name != "ServiceAccount" {
 		return ErrWrongGlobalID
 	}
 
 	return nil
+}
+
+// globalIDType returns the type name encoded in a global ID.
+func globalIDType(val string) (string, error) {
+	const expectedTokens = 2
+
+	data, err := base64.StdEncoding.DecodeString(val)
+	if err != nil {
+		return "", ErrWrongGlobalID
+	}
+
+	tokens := strings.Split(string(data), ":")
+	if len(tokens) != expectedTokens {
+		return "", ErrWrongGlobalID
+	}
+
+	return tokens[0], nil
 }
 
 func convertAccessPolicyToTerraform(ctx context.Context, accessPolicy, referenceAccessPolicy *model.AccessPolicy) (types.Set, diag.Diagnostics) {
