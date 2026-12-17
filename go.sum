@@ -105,8 +105,8 @@ github.com/hashicorp/go-version v1.9.0 h1:CeOIz6k+LoN3qX9Z0tyQrPtiB1DFYRPfCIBtaX
 github.com/hashicorp/go-version v1.9.0/go.mod h1:fltr4n8CU8Ke44wwGCBoEymUuxUHl09ZGVZPK5anwXA=
 github.com/hashicorp/hc-install v0.10.1 h1:6cDC5ydScJx6GCyjPS9mcb1GFheHJ9Mr83V472V+tzg=
 github.com/hashicorp/hc-install v0.10.1/go.mod h1:l72F5N8exUuqRcBAwTlzNyU6Dz1rwwDWfZ/8qT44vCg=
-github.com/hashicorp/hcl/v2 v2.25.0 h1:HmmQVYRny4MaBo4b20TjmL46wyuUxpnMWkPZ4+NTbWk=
-github.com/hashicorp/hcl/v2 v2.25.0/go.mod h1:vR+FKETxoZAmRlHgFfKmuqivj+C4Izm/c66XkmZ3r7M=
+github.com/hashicorp/hcl/v2 v2.26.0 h1:pTmpt49wfv20+9bsG9xdKsVNI6JNfvoZ/zlPN7c6UXI=
+github.com/hashicorp/hcl/v2 v2.26.0/go.mod h1:vR+FKETxoZAmRlHgFfKmuqivj+C4Izm/c66XkmZ3r7M=
 github.com/hashicorp/logutils v1.0.0 h1:dLEQVugN8vlakKOUE3ihGLTZJRB4j+M2cdTm/ORI65Y=
 github.com/hashicorp/logutils v1.0.0/go.mod h1:QIAnNjmIWmVIIkWDTG1z5v++HQmx9WQRO+LraFDTW64=
 github.com/hashicorp/terraform-exec v0.26.0 h1:0h8YOfbKHWfCLUsvn24QVKCD9lEyjE/9VjV1fGDApRE=
@@ -135,8 +135,8 @@ github.com/hashicorp/yamux v0.1.2 h1:XtB8kyFOyHXYVFnwT5C3+Bdo8gArse7j2AQ0DA0Uey8
 github.com/hashicorp/yamux v0.1.2/go.mod h1:C+zze2n6e/7wshOZep2A70/aQU6QBRWJO/G6FT1wIns=
 github.com/hasura/go-graphql-client v0.16.1 h1:ah0Q6wwBn3ydfUexyEOs6RZCQAeskRMi22nGhaVkE9c=
 github.com/hasura/go-graphql-client v0.16.1/go.mod h1:13IhQFtiAoVdIXB7S1v84k1Sd+ag0LFX5fIWUkp9E3g=
-github.com/huandu/xstrings v1.6.8 h1:ybnnxQGS4pqBzOYC3NkNZpOvnIfb7w/5/td35CD/qPU=
-github.com/huandu/xstrings v1.6.8/go.mod h1:y5/lhBue+AyNmUVz9RLU9xbLR0o4KIIExikq4ovT0aE=
+github.com/huandu/xstrings v1.6.10 h1:c8xsmqpXxBA2/hvv3KVWFIoBld2Q5bOTCsOhLdMZI/o=
+github.com/huandu/xstrings v1.6.10/go.mod h1:y5/lhBue+AyNmUVz9RLU9xbLR0o4KIIExikq4ovT0aE=
 github.com/iancoleman/strcase v0.3.0 h1:nTXanmYxhfFAMjZL34Ov6gkzEsSJZ5DbhxWjvSASxEI=
 github.com/iancoleman/strcase v0.3.0/go.mod h1:iwCmte+B7n89clKwxIoIXy/HfoL7AsD47ZCWhYzw7ho=
 github.com/jarcoal/httpmock v1.4.2 h1:dKwiP/9zITCPfBLsDn3kchbSOu16JrnxtVEmL0fPRcI=
