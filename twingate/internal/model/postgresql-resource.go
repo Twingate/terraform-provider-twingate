@@ -1,0 +1,68 @@
+package model
+
+import "strings"
+
+const (
+	DefaultPostgreSQLDatabase = "postgres"
+	DefaultPostgreSQLPort     = 5432
+
+	// GCPServiceAccountSuffix is the domain every GCP service account email ends in.
+	GCPServiceAccountSuffix = ".gserviceaccount.com"
+)
+
+type PostgreSQLDownstream struct {
+	Port int64
+}
+
+type PostgreSQLUpstream struct {
+	Port    int64
+	TLSMode string
+}
+
+type PostgreSQLPasswordAuth struct {
+	User       string
+	Credential string
+}
+
+type PostgreSQLAWSIAMAuth struct {
+	User          string
+	Region        string
+	AssumeRoleARN *string
+}
+
+type PostgreSQLGCPIAMAuth struct {
+	ImpersonateServiceAccount string
+	ProjectID                 string
+	InstanceID                string
+}
+
+// PostgreSQLAuth holds exactly one of the three authentication methods.
+type PostgreSQLAuth struct {
+	Password *PostgreSQLPasswordAuth
+	AWSIAM   *PostgreSQLAWSIAMAuth
+	GCPIAM   *PostgreSQLGCPIAMAuth
+}
+
+// DatabaseUser returns the database user the Gateway connects as. A GCP IAM
+// user is the service account email without the `.gserviceaccount.com` suffix.
+func (a PostgreSQLAuth) DatabaseUser() string {
+	switch {
+	case a.Password != nil:
+		return a.Password.User
+	case a.AWSIAM != nil:
+		return a.AWSIAM.User
+	case a.GCPIAM != nil:
+		return strings.TrimSuffix(a.GCPIAM.ImpersonateServiceAccount, GCPServiceAccountSuffix)
+	}
+
+	return ""
+}
+
+type PostgreSQLResource struct {
+	PAMResource
+
+	Database   string
+	Downstream PostgreSQLDownstream
+	Upstream   PostgreSQLUpstream
+	Auths      []PostgreSQLAuth
+}
