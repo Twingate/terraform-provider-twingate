@@ -7,9 +7,11 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -228,10 +230,11 @@ func TestCustomRetryPolicy(t *testing.T) {
 	})
 }
 
-func TestCustomRetryPolicy_RequestBodyLogging(t *testing.T) {
+func TestCustomRetryPolicy_LogsRedactedBodies(t *testing.T) {
 	ctx := context.Background()
 
-	requestBody := `{"key":"value"}`
+	requestBody := `{"refresh_token":"secret-refresh-token"}`
+	responseBody := `{"data":{"result":{"accessToken":"secret-access-token","refreshToken":"secret-response-value"}},"status":"unavailable"}`
 	mockRequest := &http.Request{
 		Method: "POST",
 		URL:    &url.URL{Path: "/test/path"},
@@ -243,7 +246,10 @@ func TestCustomRetryPolicy_RequestBodyLogging(t *testing.T) {
 	}
 
 	mockResponse := &http.Response{
-		Request: mockRequest,
+		Request:    mockRequest,
+		Status:     "503 Service Unavailable",
+		StatusCode: http.StatusServiceUnavailable,
+		Body:       io.NopCloser(bytes.NewBufferString(responseBody)),
 	}
 
 	// Capture logs using a bytes buffer to verify log output
@@ -251,10 +257,62 @@ func TestCustomRetryPolicy_RequestBodyLogging(t *testing.T) {
 	log.SetOutput(&logBuffer)
 	defer log.SetOutput(io.Discard) // Reset the logger after the test
 
-	_, err := customRetryPolicy(ctx, mockResponse, io.EOF)
+	shouldRetry, err := customRetryPolicy(ctx, mockResponse, nil)
+	assert.True(t, shouldRetry)
 	assert.NoError(t, err)
 
 	// Validate logs
 	logOutput := logBuffer.String()
-	assert.Contains(t, logOutput, "[WARN] [RETRY_POLICY] [id:test_id] request: "+requestBody)
+	assert.Contains(t, logOutput, "[WARN] [RETRY_POLICY] [id:test_id] going to retry call /test/path, status 503 Service Unavailable")
+	assert.Contains(t, logOutput, `[WARN] [RETRY_POLICY] [id:test_id] request: {"refresh_token":"[REDACTED]"}`)
+	assert.Contains(t, logOutput, `[WARN] [RETRY_POLICY] [id:test_id] response: {"data":{"result":{"accessToken":"[REDACTED]","refreshToken":"[REDACTED]"}},"status":"unavailable"}`)
+	assert.NotContains(t, logOutput, "secret-refresh-token")
+	assert.NotContains(t, logOutput, "secret-access-token")
+	assert.NotContains(t, logOutput, "secret-response-value")
+
+	// The response body must still be readable by the caller after logging.
+	remaining, readErr := io.ReadAll(mockResponse.Body)
+	assert.NoError(t, readErr)
+	assert.Equal(t, responseBody, string(remaining))
+}
+
+func TestVerifyConnectorTokens_RetryDoesNotLogTokens(t *testing.T) {
+	const (
+		refreshToken = "test-refresh-token-value"
+		accessToken  = "test-access-token-value"
+	)
+
+	var calls atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"rate limited"}`))
+
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(t.Context(), "https://test.twindev.com", "xxxx",
+		5*time.Second, 2, DefaultAgent, "test", skipCache)
+	client.APIServerURL = server.URL
+
+	var logBuffer bytes.Buffer
+	log.SetOutput(&logBuffer)
+	defer log.SetOutput(io.Discard)
+
+	err := client.VerifyConnectorTokens(t.Context(), refreshToken, accessToken)
+	assert.NoError(t, err)
+	assert.Equal(t, int32(2), calls.Load(), "expected one retry after the 429")
+
+	logOutput := logBuffer.String()
+	assert.Contains(t, logOutput, "status 429 Too Many Requests")
+	assert.Contains(t, logOutput, `request: {"refresh_token":"[REDACTED]"}`)
+	assert.Contains(t, logOutput, `response: {"error":"rate limited"}`)
+	assert.NotContains(t, logOutput, refreshToken)
+	assert.NotContains(t, logOutput, accessToken)
 }

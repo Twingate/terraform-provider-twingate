@@ -1,0 +1,113 @@
+package client
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+const (
+	redactedValue = "[REDACTED]"
+
+	// maxLoggedBodySize caps how much of a (redacted) body is written to the log.
+	maxLoggedBodySize = 4096
+)
+
+// sensitiveKeyParts are matched against JSON keys after lowercasing and removing
+// "_" and "-", so "refresh_token", "refreshToken" and "Refresh-Token" all match.
+// Matching on substrings errs on the side of masking too much: a key is masked
+// if it contains any of these.
+var sensitiveKeyParts = []string{ //nolint:gochecknoglobals
+	"token",
+	"secret",
+	"password",
+	"passwd",
+	"key",
+	"credential",
+	"authorization",
+	"cookie",
+	"cert",
+}
+
+var keyNormalizer = strings.NewReplacer("_", "", "-", "") //nolint:gochecknoglobals
+
+func isSensitiveKey(key string) bool {
+	normalized := strings.ToLower(keyNormalizer.Replace(key))
+
+	for _, part := range sensitiveKeyParts {
+		if strings.Contains(normalized, part) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// redactValue returns a copy of a decoded JSON value with the value of every
+// sensitive key replaced by redactedValue, at any depth. A sensitive key that
+// holds an object or array is masked whole rather than walked, so a child with
+// an unanticipated name (e.g. "pass" under "credentials") cannot leak.
+func redactValue(value any) any {
+	switch val := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+
+		for k, v := range val {
+			if isSensitiveKey(k) {
+				out[k] = redactedValue
+
+				continue
+			}
+
+			out[k] = redactValue(v)
+		}
+
+		return out
+
+	case []any:
+		out := make([]any, len(val))
+		for i, v := range val {
+			out[i] = redactValue(v)
+		}
+
+		return out
+
+	default:
+		return value
+	}
+}
+
+// redactBody makes an HTTP body safe to log. JSON bodies are logged with
+// sensitive values masked. Anything that is not valid JSON is never logged
+// verbatim, only its size, because it cannot be masked reliably.
+// The result is truncated to maxLoggedBodySize.
+func redactBody(body []byte) string {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return "<empty>"
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+
+	var decoded any
+	if err := decoder.Decode(&decoded); err != nil || decoder.More() {
+		return fmt.Sprintf("<non-JSON body, %d bytes>", len(body))
+	}
+
+	var buf bytes.Buffer
+
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+
+	if err := encoder.Encode(redactValue(decoded)); err != nil {
+		return fmt.Sprintf("<unloggable body, %d bytes>", len(body))
+	}
+
+	out := strings.TrimSuffix(buf.String(), "\n")
+	if len(out) > maxLoggedBodySize {
+		return fmt.Sprintf("%s... <truncated, %d bytes total>", out[:maxLoggedBodySize], len(out))
+	}
+
+	return out
+}
