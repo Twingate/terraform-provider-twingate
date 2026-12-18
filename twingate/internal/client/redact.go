@@ -28,6 +28,9 @@ var sensitiveKeyParts = []string{ //nolint:gochecknoglobals
 	"authorization",
 	"cookie",
 	"cert",
+	// HTTP header collections (e.g. Web App requestHeaderRewrites) commonly
+	// carry credentials such as Authorization values, so they are masked whole.
+	"header",
 }
 
 var keyNormalizer = strings.NewReplacer("_", "", "-", "") //nolint:gochecknoglobals
@@ -44,17 +47,44 @@ func isSensitiveKey(key string) bool {
 	return false
 }
 
+// keyValuePairName reports whether obj is a key/value pair such as
+// {"key": "Authorization", "value": "..."} or {"name": "...", "value": "..."},
+// and if so returns the pair's name field and its value.
+func keyValuePairName(obj map[string]any) (string, string, bool) {
+	if _, hasValue := obj["value"]; !hasValue {
+		return "", "", false
+	}
+
+	for _, field := range []string{"key", "name"} {
+		if name, ok := obj[field].(string); ok {
+			return field, name, true
+		}
+	}
+
+	return "", "", false
+}
+
 // redactValue returns a copy of a decoded JSON value with the value of every
 // sensitive key replaced by redactedValue, at any depth. A sensitive key that
 // holds an object or array is masked whole rather than walked, so a child with
 // an unanticipated name (e.g. "pass" under "credentials") cannot leak.
+//
+// In a key/value pair the name field is kept, since it names the entry rather
+// than holding a secret, and "value" is masked when that name is sensitive.
 func redactValue(value any) any {
 	switch val := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(val))
+		nameField, pairName, isPair := keyValuePairName(val)
 
 		for k, v := range val {
-			if isSensitiveKey(k) {
+			if isPair && k == nameField {
+				out[k] = v
+
+				continue
+			}
+
+			if isSensitiveKey(k) || (isPair && k == "value" && isSensitiveKey(pairName)) {
 				out[k] = redactedValue
 
 				continue
@@ -87,11 +117,15 @@ func redactBody(body []byte) string {
 		return "<empty>"
 	}
 
+	if !json.Valid(body) {
+		return fmt.Sprintf("<non-JSON body, %d bytes>", len(body))
+	}
+
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 
 	var decoded any
-	if err := decoder.Decode(&decoded); err != nil || decoder.More() {
+	if err := decoder.Decode(&decoded); err != nil {
 		return fmt.Sprintf("<non-JSON body, %d bytes>", len(body))
 	}
 

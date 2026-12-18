@@ -12,7 +12,7 @@ func TestIsSensitiveKey(t *testing.T) {
 		"token", "refresh_token", "refreshToken", "accessToken", "access_token",
 		"Refresh-Token", "ACCESS_TOKEN", "apiKey", "api_key", "X-Api-Key",
 		"password", "clientSecret", "privateKey", "credentials", "Authorization",
-		"certificate", "cookie",
+		"certificate", "cookie", "requestHeaderRewrites", "headers",
 	} {
 		assert.True(t, isSensitiveKey(key), "expected %q to be sensitive", key)
 	}
@@ -75,6 +75,36 @@ func TestRedactBody(t *testing.T) {
 			name:     "HTML characters are not escaped",
 			body:     `{"error":"a < b & c"}`,
 			expected: `{"error":"a < b & c"}`,
+		},
+		{
+			name:     "Web App header rewrites are masked whole",
+			body:     `{"variables":{"name":"app","requestHeaderRewrites":[{"key":"Authorization","value":"Bearer secret-value"}]}}`,
+			expected: `{"variables":{"name":"app","requestHeaderRewrites":"[REDACTED]"}}`,
+		},
+		{
+			name:     "key/value pair with a sensitive name masks the value and keeps the name",
+			body:     `{"items":[{"key":"Authorization","value":"Bearer secret-value"},{"name":"X-Api-Key","value":"k-secret"}]}`,
+			expected: `{"items":[{"key":"Authorization","value":"[REDACTED]"},{"name":"X-Api-Key","value":"[REDACTED]"}]}`,
+		},
+		{
+			name:     "key/value pair with a harmless name is kept",
+			body:     `{"tags":[{"key":"env","value":"prod"}]}`,
+			expected: `{"tags":[{"key":"env","value":"prod"}]}`,
+		},
+		{
+			name:     "trailing closing brace is treated as non-JSON",
+			body:     `{"status":429}}`,
+			expected: `<non-JSON body, 15 bytes>`,
+		},
+		{
+			name:     "trailing closing bracket is treated as non-JSON",
+			body:     `"secret-value"]`,
+			expected: `<non-JSON body, 15 bytes>`,
+		},
+		{
+			name:     "concatenated JSON values are treated as non-JSON",
+			body:     `{"a":1}{"refresh_token":"secret-value"}`,
+			expected: `<non-JSON body, 39 bytes>`,
 		},
 		// Formats below mirror what the controller returns.
 		{
