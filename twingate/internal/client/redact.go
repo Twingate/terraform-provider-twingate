@@ -77,20 +77,20 @@ func redactValue(value any) any {
 		out := make(map[string]any, len(val))
 		nameField, pairName, isPair := keyValuePairName(val)
 
-		for k, v := range val {
-			if isPair && k == nameField {
-				out[k] = v
+		for key, child := range val {
+			if isPair && key == nameField {
+				out[key] = child
 
 				continue
 			}
 
-			if isSensitiveKey(k) || (isPair && k == "value" && isSensitiveKey(pairName)) {
-				out[k] = redactedValue
+			if isSensitiveKey(key) || (isPair && key == "value" && isSensitiveKey(pairName)) {
+				out[key] = redactedValue
 
 				continue
 			}
 
-			out[k] = redactValue(v)
+			out[key] = redactValue(child)
 		}
 
 		return out
