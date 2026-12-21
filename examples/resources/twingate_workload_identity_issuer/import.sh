@@ -1,0 +1,1 @@
+terraform import twingate_workload_identity_issuer.github V0lGSXNzdWVyOjE=

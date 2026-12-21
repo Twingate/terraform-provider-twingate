@@ -17,6 +17,8 @@ const (
 	TwingateSSHResource              = "twingate_ssh_resource"
 	TwingateKubernetesResource       = "twingate_kubernetes_resource"
 	TwingateWebAppResource           = "twingate_web_app_resource"
+	TwingateWorkloadIdentityIssuer   = "twingate_workload_identity_issuer"
+	TwingateTrustedWorkload          = "twingate_trusted_workload"
 
 	operationCreate = "create"
 	operationRead   = "read"

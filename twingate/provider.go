@@ -515,6 +515,10 @@ func (t Twingate) DataSources(ctx context.Context) []func() datasource.DataSourc
 		twingateDatasource.NewSSHCertificateAuthorityDatasource,
 		twingateDatasource.NewGatewayDatasource,
 		twingateDatasource.NewSyncToS3Datasource,
+		twingateDatasource.NewWorkloadIdentityIssuerDatasource,
+		twingateDatasource.NewWorkloadIdentityIssuersDatasource,
+		twingateDatasource.NewTrustedWorkloadDatasource,
+		twingateDatasource.NewTrustedWorkloadsDatasource,
 	}
 }
 
@@ -536,6 +540,8 @@ func (t Twingate) Resources(ctx context.Context) []func() resource.Resource {
 		twingateResource.NewSSHResourceResource,
 		twingateResource.NewKubernetesResourceResource,
 		twingateResource.NewWebAppResourceResource,
+		twingateResource.NewWorkloadIdentityIssuerResource,
+		twingateResource.NewTrustedWorkloadResource,
 	}
 }
 
