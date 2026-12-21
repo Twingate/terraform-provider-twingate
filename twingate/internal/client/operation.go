@@ -29,6 +29,7 @@ const (
 	resourceSSHResource              resource = "SSH resource"
 	resourceKubernetesResource       resource = "Kubernetes resource"
 	resourceWebAppResource           resource = "Web App resource"
+	resourcePostgreSQLResource       resource = "PostgreSQL resource"
 	resourceSyncToS3                 resource = "sync to s3"
 )
 
