@@ -8,7 +8,6 @@ import (
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/client"
-	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/customvalidator"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
@@ -154,9 +153,6 @@ func (r *postgresqlResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			attr.Address: schema.StringAttribute{
 				Required:    true,
 				Description: "The address of the PostgreSQL database (IP or FQDN).",
-				Validators: []validator.String{
-					customvalidator.Address(),
-				},
 			},
 			attr.GatewayID: schema.StringAttribute{
 				Required:    true,
