@@ -23,6 +23,8 @@ func useAccessRegistry(t *testing.T, res resource.Resource, registry *providerda
 		typed.accessRegistry = registry
 	case *webAppResource:
 		typed.accessRegistry = registry
+	case *postgresqlResource:
+		typed.accessRegistry = registry
 	default:
 		require.FailNow(t, "resource has no access registry", "%T", res)
 	}

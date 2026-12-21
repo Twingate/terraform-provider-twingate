@@ -209,6 +209,7 @@ func TestResourcesShareBaseSchema(t *testing.T) {
 		TwingateKubernetesResource: &kubernetesResource{},
 		TwingateSSHResource:        &sshResource{},
 		TwingateWebAppResource:     &webAppResource{},
+		TwingatePostgreSQLResource: &postgresqlResource{},
 	}
 
 	reference := resourceSchema(t, resources[TwingateResource])

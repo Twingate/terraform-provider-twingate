@@ -283,6 +283,12 @@ func pamResourceKinds() []pamResourceKind {
 				webAppStreamBody(8443, model.TLSClientModeVerifyFull), webAppStreamBody(443, model.TLSServerModeTLS13)),
 			checkDestroy: acctests.CheckTwingateWebAppResourceDestroy,
 		},
+		{
+			resourceType: resource.TwingatePostgreSQLResource,
+			address:      "postgresql.prod.int",
+			arguments:    "auths = [\n\t    " + pgPasswordAuth + ",\n\t  ]",
+			checkDestroy: acctests.CheckTwingatePostgreSQLResourceDestroy,
+		},
 	}
 }
 
