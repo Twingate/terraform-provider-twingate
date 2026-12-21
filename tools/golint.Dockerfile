@@ -1,1 +1,1 @@
-FROM golangci/golangci-lint:v2.15.0
+FROM golangci/golangci-lint:v2.16.0

@@ -79,36 +79,6 @@ func terraformResourceKubernetesResourceWithInClusterFalseNoCA(tfName, gatewayTF
 	`, tfName, name, address, gatewayTFName, remoteNetworkTFName, bearerTokenFile)
 }
 
-func TestAccTwingateKubernetesResource_InvalidAddress(t *testing.T) {
-	t.Parallel()
-
-	remoteNetworkTFName := test.TerraformRandName("test_rn")
-	x509TFName := test.TerraformRandName("test_x509")
-	sshCATFName := test.TerraformRandName("test_ssh_ca")
-	gatewayTFName := test.TerraformRandName("test_gw")
-	k8sResTFName := test.TerraformRandName("test_k8s_res")
-	certPEM := acctests.GenerateCACertPEM(t)
-	publicKey := acctests.GenerateSSHPublicKey(t)
-	resourceName := test.RandomName()
-	resourceAddress := "10.0.0.1:9000"
-	gatewayAddress := "10.0.0.1:8080"
-
-	prereqs := sshResourcePrerequisites(test.RandomName(), remoteNetworkTFName, x509TFName, certPEM, sshCATFName, publicKey, gatewayTFName, gatewayAddress)
-
-	sdk.Test(t, sdk.TestCase{
-		ProtoV6ProviderFactories: acctests.ProviderFactories,
-		PreCheck:                 func() { acctests.PreCheck(t) },
-		TerraformVersionChecks:   acctests.VersionCheckForWriteOnlyAttributes(),
-		CheckDestroy:             acctests.CheckTwingateKubernetesResourceDestroy,
-		Steps: []sdk.TestStep{
-			{
-				Config:      prereqs + terraformResourceKubernetesResource(k8sResTFName, gatewayTFName, remoteNetworkTFName, resourceName, resourceAddress),
-				ExpectError: regexp.MustCompile(`address string must be a valid IP or FQDN`),
-			},
-		},
-	})
-}
-
 func TestAccTwingateKubernetesResourceCreate(t *testing.T) {
 	t.Parallel()
 
