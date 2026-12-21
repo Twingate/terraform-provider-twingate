@@ -194,11 +194,37 @@ func TestPostgreSQLResourceValidateConfig(t *testing.T) {
 			},
 		},
 		{
-			// the TLS mode is ignored when no entry uses a password
-			name:  "AWS IAM auth with TLS NONE - valid",
-			auths: func(t *testing.T) types.Set { return authsSet(t, awsIAMAuth("rds", nil)) },
+			// the API pins VERIFY_FULL when no entry uses a password
+			name:     "AWS IAM auth with TLS NONE - invalid TLS mode",
+			auths:    func(t *testing.T) types.Set { return authsSet(t, awsIAMAuth("rds", nil)) },
+			expected: []string{"Invalid upstream TLS mode"},
 			upstream: func(t *testing.T) types.Object {
 				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeNone))
+			},
+		},
+		{
+			name:     "GCP IAM auth with TLS VERIFY_CA - invalid TLS mode",
+			auths:    func(t *testing.T) types.Set { return authsSet(t, gcpIAMAuth(testGCPServiceAccount)) },
+			expected: []string{"Invalid upstream TLS mode"},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyCA))
+			},
+		},
+		{
+			name: "AWS and GCP IAM auths with TLS INSECURE - invalid TLS mode",
+			auths: func(t *testing.T) types.Set {
+				return authsSet(t, awsIAMAuth("rds", nil), gcpIAMAuth(testGCPServiceAccount))
+			},
+			expected: []string{"Invalid upstream TLS mode"},
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeInsecure))
+			},
+		},
+		{
+			name:  "IAM auth with upstream but no TLS mode - valid",
+			auths: func(t *testing.T) types.Set { return authsSet(t, awsIAMAuth("rds", nil)) },
+			upstream: func(t *testing.T) types.Object {
+				return upstreamObject(t, 5432, types.StringNull())
 			},
 		},
 		{
@@ -252,7 +278,7 @@ func TestPostgreSQLResourceValidateConfig(t *testing.T) {
 				return authsSet(t, gcpIAMAuth(testGCPServiceAccount), gcpIAMAuth("editor@proj.iam.gserviceaccount.com"))
 			},
 			upstream: func(t *testing.T) types.Object {
-				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyCA))
+				return upstreamObject(t, 5432, types.StringValue(model.TLSClientModeVerifyFull))
 			},
 		},
 		{

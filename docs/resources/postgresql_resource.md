@@ -223,4 +223,4 @@ Optional:
 Optional:
 
 - `port` (Number) The port number. Must be between 1 and 65535 inclusive. Defaults to `5432`.
-- `tls_mode` (String) How the Gateway verifies TLS on the upstream connection. One of "VERIFY_FULL", "VERIFY_CA", "INSECURE" or "NONE". Defaults to "VERIFY_FULL". It applies to `password` auths and is ignored when every auth uses `aws_iam` or `gcp_iam`.
+- `tls_mode` (String) How the Gateway verifies TLS on the upstream connection. One of "VERIFY_FULL", "VERIFY_CA", "INSECURE" or "NONE". Defaults to "VERIFY_FULL". It must be "VERIFY_FULL" when every auth uses `aws_iam` or `gcp_iam`.

@@ -223,7 +223,7 @@ func postgresqlUpstream() schema.SingleNestedAttribute {
 				Optional: true,
 				Computed: true,
 				Description: `How the Gateway verifies TLS on the upstream connection. One of "VERIFY_FULL", "VERIFY_CA", "INSECURE" or "NONE". ` +
-					`Defaults to "VERIFY_FULL". It applies to ` + "`password` auths and is ignored when every auth uses `aws_iam` or `gcp_iam`.",
+					`Defaults to "VERIFY_FULL". It must be "VERIFY_FULL" when every auth uses ` + "`aws_iam` or `gcp_iam`.",
 				Default: stringdefault.StaticString(model.TLSClientModeVerifyFull),
 				Validators: []validator.String{
 					stringvalidator.OneOf(model.TLSClientModes...),
@@ -321,9 +321,15 @@ func (r *postgresqlResource) ValidateConfig(ctx context.Context, req resource.Va
 
 	users := make(map[string]bool)
 
+	// allIAM stays true only while every entry is known and none uses a
+	// password: only then does the API pin the upstream TLS mode.
+	allIAM := len(config.Auths.Elements()) > 0
+
 	for _, element := range config.Auths.Elements() {
 		obj, ok := element.(types.Object)
 		if !ok || obj.IsNull() || obj.IsUnknown() {
+			allIAM = false
+
 			continue
 		}
 
@@ -336,17 +342,21 @@ func (r *postgresqlResource) ValidateConfig(ctx context.Context, req resource.Va
 		diags := obj.As(ctx, &authModel, basetypes.ObjectAsOptions{})
 		resp.Diagnostics.Append(diags...)
 
-		if diags.HasError() {
-			continue
-		}
+		if diags.HasError() || !validateAuthMethodCount(authModel, elementPath, &resp.Diagnostics) {
+			allIAM = false
 
-		if !validateAuthMethodCount(authModel, elementPath, &resp.Diagnostics) {
 			continue
 		}
 
 		auth, known := postgresqlAuthFromTerraform(ctx, authModel, &resp.Diagnostics)
 		if !known {
+			allIAM = false
+
 			continue
+		}
+
+		if auth.Password != nil {
+			allIAM = false
 		}
 
 		user := auth.DatabaseUser()
@@ -356,6 +366,36 @@ func (r *postgresqlResource) ValidateConfig(ctx context.Context, req resource.Va
 		}
 
 		users[user] = true
+	}
+
+	if allIAM {
+		validateIAMOnlyTLSMode(ctx, config.Upstream, &resp.Diagnostics)
+	}
+}
+
+// validateIAMOnlyTLSMode reports an upstream TLS mode other than VERIFY_FULL
+// when no auth uses a password: the API then always stores VERIFY_FULL, and
+// any other value would come back changed after apply. An omitted or unknown
+// TLS mode passes.
+func validateIAMOnlyTLSMode(ctx context.Context, upstreamObj types.Object, diagnostics *diag.Diagnostics) {
+	if upstreamObj.IsNull() || upstreamObj.IsUnknown() {
+		return
+	}
+
+	var upstream postgresqlUpstreamModel
+
+	diags := upstreamObj.As(ctx, &upstream, basetypes.ObjectAsOptions{})
+	diagnostics.Append(diags...)
+
+	if diags.HasError() || upstream.TLSMode.IsNull() || upstream.TLSMode.IsUnknown() {
+		return
+	}
+
+	if upstream.TLSMode.ValueString() != model.TLSClientModeVerifyFull {
+		diagnostics.AddAttributeError(path.Root(attr.Upstream).AtName(attr.TLSMode), "Invalid upstream TLS mode",
+			fmt.Sprintf("`%s` must be %q when every entry in `%s` uses `%s` or `%s`, got: %q.",
+				attr.TLSMode, model.TLSClientModeVerifyFull, attr.Auths, attr.AWSIAM, attr.GCPIAM,
+				upstream.TLSMode.ValueString()))
 	}
 }
 

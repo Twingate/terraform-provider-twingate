@@ -161,7 +161,7 @@ func TestAccTwingatePostgreSQLResourceIAMAuths(t *testing.T) {
 	  tags = {
 	    env = "prod"
 	  }
-	  ` + pgDownstream(15432) + "\n\t  " + pgUpstream(6432, model.TLSClientModeVerifyCA)
+	  ` + pgDownstream(15432) + "\n\t  " + pgUpstream(6432, model.TLSClientModeVerifyFull)
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -176,7 +176,7 @@ func TestAccTwingatePostgreSQLResourceIAMAuths(t *testing.T) {
 						sdk.TestCheckResourceAttr(setup.theResource, attr.IsVisible, "false"),
 						sdk.TestCheckResourceAttr(setup.theResource, attr.PathAttr(attr.Downstream, attr.Port), "15432"),
 						sdk.TestCheckResourceAttr(setup.theResource, attr.PathAttr(attr.Upstream, attr.Port), "6432"),
-						sdk.TestCheckResourceAttr(setup.theResource, attr.PathAttr(attr.Upstream, attr.TLSMode), model.TLSClientModeVerifyCA),
+						sdk.TestCheckResourceAttr(setup.theResource, attr.PathAttr(attr.Upstream, attr.TLSMode), model.TLSClientModeVerifyFull),
 						sdk.TestCheckResourceAttr(setup.theResource, attr.Len(attr.Auths), "1"),
 						sdk.TestCheckTypeSetElemNestedAttrs(setup.theResource, attr.Auths+".*", c.expected),
 					),
@@ -402,7 +402,7 @@ func TestAccTwingatePostgreSQLResourceSameTypeAuths(t *testing.T) {
 
 			sdk.Test(t, pgTestCase(t,
 				sdk.TestStep{
-					Config: setup.config(pgUpstream(5432, model.TLSClientModeVerifyCA), c.auths...),
+					Config: setup.config(pgUpstream(5432, model.TLSClientModeVerifyFull), c.auths...),
 					Check: acctests.ComposeTestCheckFunc(
 						acctests.CheckTwingateResourceExists(setup.theResource),
 						pgAuthsLen(setup.theResource, len(c.auths)),
@@ -544,6 +544,12 @@ func TestAccTwingatePostgreSQLResource_InvalidConfig(t *testing.T) {
 			expectedErr: regexp.MustCompile(`"project_id" is required`),
 		},
 
+		{
+			name:        "IAM-only auths with TLS mode other than VERIFY_FULL",
+			extra:       pgUpstream(5432, model.TLSClientModeVerifyCA),
+			auths:       []string{pgAWSIAMAuth, pgGCPIAMAuth},
+			expectedErr: regexp.MustCompile(`Invalid upstream TLS mode`),
+		},
 		{
 			name:        "port out of range",
 			extra:       pgDownstream(70000),
