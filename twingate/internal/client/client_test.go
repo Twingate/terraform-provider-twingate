@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/jarcoal/httpmock"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestClient(ctx context.Context) *Client {
@@ -315,4 +316,43 @@ func TestVerifyConnectorTokens_RetryDoesNotLogTokens(t *testing.T) {
 	assert.Contains(t, logOutput, `response: {"error":"rate limited"}`)
 	assert.NotContains(t, logOutput, refreshToken)
 	assert.NotContains(t, logOutput, accessToken)
+}
+
+func TestHTTPError_RedactsBody(t *testing.T) {
+	body := []byte(`{"error":"invalid token","refresh_token":"echoed-secret"}`)
+	err := NewHTTPError("https://test.twindev.com/api/v1/connector/validate_tokens", http.StatusBadRequest, body)
+
+	assert.Equal(t,
+		`request https://test.twindev.com/api/v1/connector/validate_tokens failed, status 400, body {"error":"invalid token","refresh_token":"[REDACTED]"}`,
+		err.Error())
+	assert.Equal(t, body, err.Body, "Body keeps the raw bytes")
+}
+
+func TestVerifyConnectorTokens_ErrorDoesNotIncludeTokens(t *testing.T) {
+	const (
+		refreshToken = "test-refresh-token-value"
+		accessToken  = "test-access-token-value"
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestBody, _ := io.ReadAll(r.Body)
+
+		// Echo the request back, as an error response might.
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid tokens","request":` + string(requestBody) + `}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(t.Context(), "https://test.twindev.com", "xxxx",
+		5*time.Second, 2, DefaultAgent, "test", skipCache)
+	client.APIServerURL = server.URL
+
+	err := client.VerifyConnectorTokens(t.Context(), refreshToken, accessToken)
+
+	var httpErr *HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	assert.Equal(t, http.StatusBadRequest, httpErr.StatusCode)
+	assert.Contains(t, err.Error(), `"refresh_token":"[REDACTED]"`)
+	assert.NotContains(t, err.Error(), refreshToken)
+	assert.NotContains(t, err.Error(), accessToken)
 }
