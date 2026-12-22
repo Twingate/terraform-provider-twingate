@@ -35,8 +35,10 @@ func NewHTTPError(requestURI string, statusCode int, body []byte) *HTTPError {
 	}
 }
 
+// Error masks sensitive values in the body, since the message reaches Terraform
+// diagnostics and CI output. Body keeps the raw bytes for callers that need them.
 func (e *HTTPError) Error() string {
-	return fmt.Sprintf("request %s failed, status %d, body %s", e.RequestURI, e.StatusCode, e.Body)
+	return fmt.Sprintf("request %s failed, status %d, body %s", e.RequestURI, e.StatusCode, redactBody(e.Body))
 }
 
 type APIError struct {
