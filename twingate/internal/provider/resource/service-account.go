@@ -9,6 +9,7 @@ import (
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/provider/providerdata"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -19,6 +20,7 @@ import (
 
 // Ensure the implementation satisfies the desired interfaces.
 var _ resource.Resource = &serviceAccount{}
+var _ resource.ResourceWithImportState = &serviceAccount{}
 
 func NewServiceAccountResource() resource.Resource {
 	return &serviceAccount{}
@@ -48,6 +50,10 @@ func (r *serviceAccount) Configure(_ context.Context, req resource.ConfigureRequ
 	}
 
 	r.client = providerData.Client
+}
+
+func (r *serviceAccount) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	resource.ImportStatePassthroughID(ctx, path.Root(attr.ID), req, resp)
 }
 
 func (r *serviceAccount) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
