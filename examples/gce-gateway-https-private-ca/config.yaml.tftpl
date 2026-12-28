@@ -1,0 +1,28 @@
+twingate:
+  network: ${twingate_network}
+  host: ${twingate_host}
+
+port: ${port}
+metricsPort: 9090
+
+# No static certificate: the Gateway requests a certificate from CA Service for
+# each new server name (SNI) during the TLS handshake, and caches it until renewal.
+tls:
+  automation:
+    certificate:
+      # Required by the gcpPrivateCA issuer
+      commonName: ${common_name}
+      ttl: 24h
+    issuer:
+      gcpPrivateCA:
+        project: ${project}
+        location: ${location}
+        caPoolID: ${ca_pool_id}
+        # Pinning the CA means rotating it changes this config and replaces the
+        # Gateway VM, which clears certificates cached from the old CA.
+        issuingCertificateAuthorityID: ${ca_id}
+
+webApp:
+  requestHeaders:
+    # Injects into every request
+    Authorization: "Bearer {{jwt}}"
