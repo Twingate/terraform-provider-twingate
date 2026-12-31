@@ -12,8 +12,7 @@ import (
 const (
 	claimGitHubRepository = "repository"
 
-	// The claims below follow the OIDC token format documented by each platform,
-	// they were not verified against workloads created in the Admin Console.
+	// The claims below follow the OIDC token format documented by each platform
 	claimGitHubRepositoryID       = "repository_id"
 	claimKubernetesServiceAccount = "sub"
 	claimCircleCIProjectID        = "oidc.circleci.com/project-id"
