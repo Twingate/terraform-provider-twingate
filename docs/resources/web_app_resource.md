@@ -102,7 +102,7 @@ resource "twingate_web_app_resource" "internal_app" {
 
 ### Required
 
-- `address` (String) The address of the Web App Resource (IP or FQDN).
+- `address` (String) The address of the Web App Resource (IP, FQDN, or wildcard FQDN like `*.example.com`).
 - `downstream` (Attributes) The downstream configuration. The connection between the protocol client and the Gateway. (see [below for nested schema](#nestedatt--downstream))
 - `gateway_id` (String) The ID of the Gateway used to access this Web App Resource.
 - `name` (String) The name of the Web App Resource.

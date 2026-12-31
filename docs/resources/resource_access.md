@@ -3,12 +3,12 @@
 page_title: "twingate_resource_access Resource - terraform-provider-twingate"
 subcategory: ""
 description: |-
-  Grants a Group access to a Twingate Resource: a twingate_resource, twingate_kubernetes_resource, twingate_ssh_resource or twingate_web_app_resource. The Resource should set is_authoritative = false and must not also declare the same Group in its own access_group block.
+  Grants a Group access to a Twingate Resource: a twingate_resource, twingate_kubernetes_resource, twingate_postgresql_resource, twingate_ssh_resource or twingate_web_app_resource. The Resource should set is_authoritative = false and must not also declare the same Group in its own access_group block.
 ---
 
 # twingate_resource_access (Resource)
 
-Grants a Group access to a Twingate Resource: a `twingate_resource`, `twingate_kubernetes_resource`, `twingate_ssh_resource` or `twingate_web_app_resource`. The Resource should set `is_authoritative = false` and must not also declare the same Group in its own `access_group` block.
+Grants a Group access to a Twingate Resource: a `twingate_resource`, `twingate_kubernetes_resource`, `twingate_postgresql_resource`, `twingate_ssh_resource` or `twingate_web_app_resource`. The Resource should set `is_authoritative = false` and must not also declare the same Group in its own `access_group` block.
 
 ## Example Usage
 

@@ -542,6 +542,7 @@ func (t Twingate) Resources(ctx context.Context) []func() resource.Resource {
 		twingateResource.NewWebAppResourceResource,
 		twingateResource.NewWorkloadIdentityIssuerResource,
 		twingateResource.NewTrustedWorkloadResource,
+		twingateResource.NewPostgreSQLResourceResource,
 	}
 }
 

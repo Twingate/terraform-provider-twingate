@@ -13,8 +13,7 @@ const (
 	KubernetesServiceAccounts = "kubernetes_service_accounts"
 	Namespace                 = "namespace"
 
-	CircleCI  = "circleci"
-	ProjectID = "project_id"
+	CircleCI = "circleci"
 
 	AdditionalClaims = "additional_claims"
 	ClaimPath        = "path"

@@ -7,7 +7,6 @@ import (
 
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/attr"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/client"
-	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/customvalidator"
 	"github.com/Twingate/terraform-provider-twingate/v5/twingate/internal/model"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	tfattr "github.com/hashicorp/terraform-plugin-framework/attr"
@@ -90,9 +89,6 @@ func (r *sshResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 			attr.Address: schema.StringAttribute{
 				Required:    true,
 				Description: "The address of the SSH Resource (IP or FQDN).",
-				Validators: []validator.String{
-					customvalidator.Address(),
-				},
 			},
 			attr.GatewayID: schema.StringAttribute{
 				Required:    true,

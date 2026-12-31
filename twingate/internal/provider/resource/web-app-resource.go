@@ -101,10 +101,7 @@ func (r *webAppResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			},
 			attr.Address: schema.StringAttribute{
 				Required:    true,
-				Description: "The address of the Web App Resource (IP or FQDN).",
-				Validators: []validator.String{
-					customvalidator.Address(),
-				},
+				Description: "The address of the Web App Resource (IP, FQDN, or wildcard FQDN like `*.example.com`).",
 			},
 			attr.GatewayID: schema.StringAttribute{
 				Required:    true,

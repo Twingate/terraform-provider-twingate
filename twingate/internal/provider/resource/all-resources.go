@@ -19,6 +19,7 @@ const (
 	TwingateWebAppResource           = "twingate_web_app_resource"
 	TwingateWorkloadIdentityIssuer   = "twingate_workload_identity_issuer"
 	TwingateTrustedWorkload          = "twingate_trusted_workload"
+	TwingatePostgreSQLResource       = "twingate_postgresql_resource"
 
 	operationCreate = "create"
 	operationRead   = "read"
