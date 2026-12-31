@@ -163,11 +163,13 @@ func customRetryPolicy(ctx context.Context, resp *http.Response, err error) (boo
 	if resp != nil {
 		log.Printf("[TWINGATE_LOG] [WARN] [RETRY_POLICY] [id:%s] going to retry call %s, status %s", reqID, resp.Request.URL.String(), resp.Status)
 
+		// Bodies can carry credentials (e.g. the connector refresh_token sent to
+		// validate_tokens), so they are only ever logged through redactBody.
 		if resp.Request.GetBody != nil {
 			reqBody, _ := resp.Request.GetBody()
 			if reqBody != nil {
 				reqBodyBytes, _ := io.ReadAll(reqBody)
-				log.Printf("[TWINGATE_LOG] [WARN] [RETRY_POLICY] [id:%s] request: %s", reqID, string(reqBodyBytes))
+				log.Printf("[TWINGATE_LOG] [WARN] [RETRY_POLICY] [id:%s] request: %s", reqID, redactBody(reqBodyBytes))
 			}
 		}
 
@@ -175,7 +177,7 @@ func customRetryPolicy(ctx context.Context, resp *http.Response, err error) (boo
 			body, bodyErr := io.ReadAll(resp.Body)
 			if bodyErr == nil {
 				resp.Body = io.NopCloser(bytes.NewBuffer(body))
-				log.Printf("[TWINGATE_LOG] [WARN] [RETRY_POLICY] [id:%s] response: %s", reqID, string(body))
+				log.Printf("[TWINGATE_LOG] [WARN] [RETRY_POLICY] [id:%s] response: %s", reqID, redactBody(body))
 			}
 		}
 	}
