@@ -262,6 +262,14 @@ func TerraformWebAppResource(name string) string {
 	return ResourceName(resource.TwingateWebAppResource, name)
 }
 
+func TerraformWorkloadIdentityIssuer(name string) string {
+	return ResourceName(resource.TwingateWorkloadIdentityIssuer, name)
+}
+
+func TerraformTrustedWorkload(name string) string {
+	return ResourceName(resource.TwingateTrustedWorkload, name)
+}
+
 func TerraformPostgreSQLResource(name string) string {
 	return ResourceName(resource.TwingatePostgreSQLResource, name)
 }
@@ -321,6 +329,10 @@ func deleteResource(resourceType, resourceID string) error {
 		err = providerClient.DeleteKubernetesResource(context.Background(), resourceID)
 	case resource.TwingateWebAppResource:
 		err = providerClient.DeleteWebAppResource(context.Background(), resourceID)
+	case resource.TwingateWorkloadIdentityIssuer:
+		err = providerClient.DeleteWorkloadIdentityIssuer(context.Background(), resourceID)
+	case resource.TwingateTrustedWorkload:
+		err = providerClient.DeleteTrustedWorkload(context.Background(), resourceID)
 	case resource.TwingatePostgreSQLResource:
 		err = providerClient.DeletePostgreSQLResource(context.Background(), resourceID)
 	default:
@@ -1208,6 +1220,23 @@ func CheckTwingateGatewayDestroy(s *terraform.State) error {
 		gw, _ := providerClient.ReadGateway(context.Background(), gatewayID)
 		if gw != nil {
 			return fmt.Errorf("%w with ID %s", ErrResourceStillPresent, gatewayID)
+		}
+	}
+
+	return nil
+}
+
+func CheckTwingateWorkloadIdentityDestroy(s *terraform.State) error {
+	for _, resourceState := range s.RootModule().Resources {
+		switch resourceState.Type {
+		case resource.TwingateWorkloadIdentityIssuer:
+			if issuer, _ := providerClient.ReadWorkloadIdentityIssuer(context.Background(), resourceState.Primary.ID); issuer != nil {
+				return fmt.Errorf("%w with ID %s", ErrResourceStillPresent, resourceState.Primary.ID)
+			}
+		case resource.TwingateTrustedWorkload:
+			if workload, _ := providerClient.ReadTrustedWorkload(context.Background(), resourceState.Primary.ID); workload != nil {
+				return fmt.Errorf("%w with ID %s", ErrResourceStillPresent, resourceState.Primary.ID)
+			}
 		}
 	}
 

@@ -19,6 +19,10 @@ const (
 	TwingateSSHCertificateAuthority  = "twingate_ssh_certificate_authority"
 	TwingateGateway                  = "twingate_gateway"
 	TwingateSyncToS3                 = "twingate_sync_to_s3"
+	TwingateWorkloadIdentityIssuer   = "twingate_workload_identity_issuer"
+	TwingateWorkloadIdentityIssuers  = "twingate_workload_identity_issuers"
+	TwingateTrustedWorkload          = "twingate_trusted_workload"
+	TwingateTrustedWorkloads         = "twingate_trusted_workloads"
 
 	computedDatasourceIDDescription = "The ID of this resource."
 

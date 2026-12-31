@@ -31,6 +31,8 @@ const (
 	resourceWebAppResource           resource = "Web App resource"
 	resourcePostgreSQLResource       resource = "PostgreSQL resource"
 	resourceSyncToS3                 resource = "sync to s3"
+	resourceWorkloadIdentityIssuer   resource = "workload identity issuer"
+	resourceTrustedWorkload          resource = "trusted workload"
 )
 
 const (

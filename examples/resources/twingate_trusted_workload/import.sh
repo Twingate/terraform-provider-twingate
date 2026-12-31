@@ -1,0 +1,1 @@
+terraform import twingate_trusted_workload.github VHJ1c3RlZFdvcmtsb2FkOjE=
