@@ -109,3 +109,31 @@ func TestAccTwingateServiceAccountReCreateAfterDeletion(t *testing.T) {
 		},
 	})
 }
+
+func TestAccTwingateServiceAccountImport(t *testing.T) {
+	t.Parallel()
+
+	const terraformResourceName = "test04"
+	theResource := acctests.TerraformServiceAccount(terraformResourceName)
+	name := test.RandomName()
+
+	sdk.Test(t, sdk.TestCase{
+		ProtoV6ProviderFactories: acctests.ProviderFactories,
+		PreCheck:                 func() { acctests.PreCheck(t) },
+		CheckDestroy:             acctests.CheckTwingateServiceAccountDestroy,
+		Steps: []sdk.TestStep{
+			{
+				Config: createServiceAccount(terraformResourceName, name),
+				Check: acctests.ComposeTestCheckFunc(
+					acctests.CheckTwingateResourceExists(theResource),
+					sdk.TestCheckResourceAttr(theResource, attr.Name, name),
+				),
+			},
+			{
+				ResourceName:      theResource,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}

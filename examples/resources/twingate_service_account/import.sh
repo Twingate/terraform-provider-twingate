@@ -1,0 +1,1 @@
+terraform import twingate_service_account.example U2VydmljZUFjY291bnQ6MTIzNDU=
